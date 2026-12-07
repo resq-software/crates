@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.28](https://github.com/resq-software/crates/releases/tag/resq-bin-v0.1.28) - 2026-12-07
+
+### Dependencies
+
+- *(deps)* Bump object from 0.40.0 to 0.41.0 ([#268](https://github.com/resq-software/crates/pull/268))
+
+
 ## [0.1.27](https://github.com/resq-software/crates/releases/tag/resq-bin-v0.1.27) - 2026-10-01
 
 ### Fixed
