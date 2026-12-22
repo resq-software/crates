@@ -270,21 +270,45 @@ fi
 # in every repository on the machine, while an index probe needs the
 # `:(attr:...)` pathspec from git 2.27 and fails open on anything older --
 # silently not uploading, which is the failure this section exists to prevent.
-if command -v git-lfs >/dev/null 2>&1; then
-    # Re-supply captured stdin, exactly as the local override below does:
-    # `git lfs pre-push` reads the same ref records this hook already consumed.
-    if [ -n "$PUSH_REFS" ]; then
-        printf '%s\n' "$PUSH_REFS" | git lfs pre-push "$@"
+# Does this repository actually use LFS? Ask before invoking it.
+#
+# This hook first ran `git lfs pre-push` whenever git-lfs was present, on the
+# stated grounds that it is a no-op without LFS objects. It is not. Given a
+# remote it cannot resolve it exits non-zero with `Invalid remote name`, and
+# under `set -e` that refuses a push from a repository holding no LFS objects
+# at all. The hook test suite pushes to the placeholder remote `git@example`
+# and caught exactly that.
+#
+# Two probes, because neither alone is safe:
+#   - the index pathspec is exact, but `:(attr:...)` needs git 2.27, and an
+#     older git simply returns nothing, which would silently stop uploading;
+#   - a tracked-.gitattributes scan works on any git and covers nested files.
+# Config is deliberately not probed: `git lfs install` writes filter.lfs.* into
+# GLOBAL config by default, so it reads true in every repository on the machine.
+LFS_IN_USE=0
+if [ -n "$(git ls-files ':(attr:filter=lfs)' 2>/dev/null | head -n 1)" ]; then
+    LFS_IN_USE=1
+elif [ -n "$(git ls-files -z '*.gitattributes' 2>/dev/null \
+        | xargs -0 -r grep -l 'filter=lfs' 2>/dev/null | head -n 1)" ]; then
+    LFS_IN_USE=1
+fi
+
+if [ "$LFS_IN_USE" = 1 ]; then
+    if command -v git-lfs >/dev/null 2>&1; then
+        # Re-supply captured stdin, exactly as the local override below does:
+        # `git lfs pre-push` reads the same ref records this hook consumed.
+        if [ -n "$PUSH_REFS" ]; then
+            printf '%s\n' "$PUSH_REFS" | git lfs pre-push "$@"
+        else
+            git lfs pre-push "$@" </dev/null
+        fi
     else
-        git lfs pre-push "$@" </dev/null
+        # LFS-tracked paths but no git-lfs binary: pushing now sends pointer
+        # files and leaves the objects behind. Refuse, as the hook
+        # `git lfs install` writes does.
+        printf >&2 '\n%s\n\n' "This repository uses Git LFS but 'git-lfs' is not on PATH."
+        exit 2
     fi
-elif [ -n "$(git ls-files ':(attr:filter=lfs)' 2>/dev/null | head -n 1)" ]; then
-    # LFS-tracked paths but no git-lfs binary: pushing now sends pointer files
-    # and leaves the objects behind. Refuse, as the hook `git lfs install`
-    # writes does. The probe only gates this message, so an older git that
-    # rejects the pathspec loses the warning, not the upload.
-    printf >&2 '\n%s\n\n' "This repository uses Git LFS but 'git-lfs' is not on PATH."
-    exit 2
 fi
 
 # ── Local override (language-specific checks) ───────────────────────────────
