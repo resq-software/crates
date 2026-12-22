@@ -164,13 +164,28 @@ if ! hskip notify; then
     # A `while read` loop keeps the status hygiene the `if/then/fi` form above
     # was written for: when the body never runs the loop still exits 0, so a
     # clean checkout does not look like a failed hook.
+    #
+    # `dirname --`, `%q` and the leading `./` all concern paths git hands us
+    # verbatim. A path may begin with `-`, which dirname reads as an option and,
+    # under `set -e`, would end the hook before the local-hook dispatch below;
+    # it may contain spaces, which split a copied command into two arguments;
+    # and `-workspace/Cargo.toml` is shell-safe yet still parsed as an option by
+    # cargo itself, which only a `./` prefix settles. Printing a command that
+    # errors when pasted is the same failure as printing none.
+    #
+    # The existence guard covers the other direction: the changed-path list
+    # includes deletions, so a checkout or merge that removes a workspace would
+    # otherwise advise building a manifest that is no longer there. Testing the
+    # manifest rather than the lockfile keeps the advice when only the lock was
+    # deleted and the workspace itself remains.
     while IFS= read -r lock; do
         [ -z "$lock" ] && continue
-        dir=$(dirname "$lock")
+        dir=$(dirname -- "$lock")
         if [ "$dir" = "." ]; then
             echo "📦 Cargo.lock changed after merge — run: cargo build"
-        else
-            echo "📦 $lock changed after merge — run: cargo build --manifest-path $dir/Cargo.toml"
+        elif [ -f "$dir/Cargo.toml" ]; then
+            printf '📦 %s changed after merge — run: cargo build --manifest-path %q\n' \
+                "$lock" "./$dir/Cargo.toml"
         fi
     done <<<"$(grep -E "(^|/)Cargo\.lock$" <<<"$CHANGED" || true)"
     # `\?` is a GNU BRE extension; BSD grep on macOS reads it as a literal `?`, so
@@ -188,11 +203,12 @@ if ! hskip notify; then
     # clean checkout does not look like a failed hook.
     while IFS= read -r lock; do
         [ -z "$lock" ] && continue
-        dir=$(dirname "$lock")
+        dir=$(dirname -- "$lock")
         if [ "$dir" = "." ]; then
             echo "📦 flake.lock changed after merge — exit and re-enter: nix develop"
-        else
-            echo "📦 $lock changed after merge — exit and re-enter: nix develop ./$dir"
+        elif [ -d "$dir" ]; then
+            printf '📦 %s changed after merge — exit and re-enter: nix develop %q\n' \
+                "$lock" "./$dir"
         fi
     done <<<"$(grep -E "(^|/)flake\.lock$" <<<"$CHANGED" || true)"
 fi

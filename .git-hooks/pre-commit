@@ -125,7 +125,7 @@ if [ -n "${RESQ_PRECOMMIT_SKIP:-}" ]; then
         "$RESQ_PRECOMMIT_SKIP" >&2
     printf '   GIT_HOOKS_SKIP replaced it, takes the same tokens, and scopes them\n' >&2
     printf '   per hook, so a narrow skip no longer reaches commit-msg.\n' >&2
-    printf '   Use instead:  GIT_HOOKS_SKIP=%s\n\n' "$RESQ_PRECOMMIT_SKIP" >&2
+    printf '   Use instead:  GIT_HOOKS_SKIP=%q\n\n' "$RESQ_PRECOMMIT_SKIP" >&2
 fi
 
 # hskip <token> — true when this invocation must skip that check.
