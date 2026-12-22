@@ -33,7 +33,7 @@ use ratatui::{
 use resq_tui::{self as tui, Theme};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -137,6 +137,18 @@ enum ChangesetResponse {
     Minor,
     Major,
     None,
+}
+
+impl ChangesetResponse {
+    /// The `--bump` value for `resq version add`, or `None` for no changeset.
+    fn bump(&self) -> Option<&'static str> {
+        match self {
+            Self::Patch => Some("patch"),
+            Self::Minor => Some("minor"),
+            Self::Major => Some("major"),
+            Self::None => None,
+        }
+    }
 }
 
 // ── TUI Application State ────────────────────────────────────────────────────
@@ -533,6 +545,65 @@ struct StepResult {
 }
 
 // ── Step Implementations ─────────────────────────────────────────────────────
+
+/// Records the changeset the user asked for by running `resq version add`.
+fn step_changeset(root: &Path, response: &ChangesetResponse, message: &str) -> StepResult {
+    let Some(bump) = response.bump() else {
+        return StepResult {
+            status: StepStatus::Skip,
+            detail: Some("no bump".into()),
+            sub_lines: vec![],
+        };
+    };
+    // `output()` rather than `status()`: an inherited stdout would print over
+    // the dashboard.
+    let output = Command::new(self_exe())
+        .args(["version", "add", "--bump", bump])
+        // `=` so that a message starting with `-` is not parsed as a flag.
+        .arg(format!("--message={message}"))
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output();
+    changeset_outcome(output)
+}
+
+/// Turns the outcome of `resq version add` into a step result, so a changeset
+/// that was not written fails the step instead of showing as recorded.
+fn changeset_outcome(output: io::Result<Output>) -> StepResult {
+    // The dashboard draws only the last 3 sub-lines and the cause comes first,
+    // so keeping more would push the cause out of view.
+    const MAX_ERROR_LINES: usize = 3;
+
+    let sub_lines = match output {
+        Ok(out) if out.status.success() => {
+            return StepResult {
+                status: StepStatus::Pass,
+                detail: Some("bump recorded".into()),
+                sub_lines: vec![],
+            };
+        }
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let lines: Vec<String> = stderr
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .take(MAX_ERROR_LINES)
+                .map(str::to_owned)
+                .collect();
+            if lines.is_empty() {
+                vec![format!("`resq version add` failed: {}", out.status)]
+            } else {
+                lines
+            }
+        }
+        Err(e) => vec![format!("could not run `resq version add`: {e}")],
+    };
+    StepResult {
+        status: StepStatus::Fail,
+        detail: Some("changeset not recorded".into()),
+        sub_lines,
+    }
+}
 
 // Scoped to the staged set, like every other rewriting step.
 //
@@ -955,7 +1026,7 @@ fn build_step_list(skip_audit: bool, skip_format: bool, skip_versioning: bool) -
 
 fn run_worker(
     tx: mpsc::Sender<StepMsg>,
-    res_rx: mpsc::Receiver<ChangesetResponse>,
+    res_rx: mpsc::Receiver<StepResult>,
     root: PathBuf,
     skip_audit: bool,
     skip_format: bool,
@@ -999,16 +1070,12 @@ fn run_worker(
 
     if !skip_versioning {
         let _ = tx.send(StepMsg::PromptChangeset(idx));
-        if let Ok(resp) = res_rx.recv() {
-            let (status, detail) = match resp {
-                ChangesetResponse::None => (StepStatus::Skip, Some("no bump".into())),
-                _ => (StepStatus::Pass, Some("bump recorded".into())),
-            };
+        if let Ok(res) = res_rx.recv() {
             let _ = tx.send(StepMsg::Finished(
                 idx,
-                status,
-                detail,
-                vec![],
+                res.status,
+                res.detail,
+                res.sub_lines,
                 Duration::ZERO,
             ));
         }
@@ -1108,26 +1175,10 @@ pub async fn run(args: PreCommitArgs) -> Result<()> {
                                 app.entering_message = true;
                             }
                             KeyCode::Enter => {
-                                let resp = app.answer_prompt();
-                                if app.changeset_selector > 0 {
-                                    let bump = match resp {
-                                        ChangesetResponse::Patch => "patch",
-                                        ChangesetResponse::Minor => "minor",
-                                        _ => "major",
-                                    };
-                                    let _ = Command::new(self_exe())
-                                        .args([
-                                            "version",
-                                            "add",
-                                            "--bump",
-                                            bump,
-                                            "--message",
-                                            &app.changeset_message,
-                                        ])
-                                        .current_dir(&root)
-                                        .status();
-                                }
-                                let _ = res_tx.send(resp);
+                                let response = app.answer_prompt();
+                                let result =
+                                    step_changeset(&root, &response, &app.changeset_message);
+                                let _ = res_tx.send(result);
                             }
                             KeyCode::Esc => {
                                 app.aborted = true;
@@ -1229,7 +1280,12 @@ fn run_plain(
 
 #[cfg(test)]
 mod tests {
-    use super::{build_step_list, is_vendored, App, ChangesetResponse, StepMsg, StepStatus};
+    use super::{
+        build_step_list, changeset_outcome, is_vendored, step_changeset, App, ChangesetResponse,
+        StepMsg, StepStatus,
+    };
+    use std::path::Path;
+    use std::process::Command;
     use std::time::Duration;
 
     /// An app showing the changeset prompt, as after `StepMsg::PromptChangeset`.
@@ -1278,6 +1334,59 @@ mod tests {
         let (mut app, _) = prompting_app(0);
         app.apply(StepMsg::AllDone);
         assert!(!app.can_auto_exit());
+    }
+
+    /// Runs this test binary, a program that exists on every platform CI uses.
+    fn run_self(arg: &str) -> std::io::Result<std::process::Output> {
+        Command::new(std::env::current_exe().expect("test binary path"))
+            .arg(arg)
+            .output()
+    }
+
+    #[test]
+    fn changeset_step_passes_when_the_command_succeeds() {
+        let res = changeset_outcome(run_self("--list"));
+        assert_eq!(res.status, StepStatus::Pass);
+        assert_eq!(res.detail.as_deref(), Some("bump recorded"));
+    }
+
+    #[test]
+    fn changeset_step_fails_with_the_reason_when_the_command_fails() {
+        // The exit status used to be dropped, so this showed "bump recorded".
+        let res = changeset_outcome(run_self("--no-such-flag"));
+        assert_eq!(res.status, StepStatus::Fail);
+        assert_eq!(res.detail.as_deref(), Some("changeset not recorded"));
+        assert!(!res.sub_lines.is_empty(), "the reason must be shown");
+    }
+
+    #[test]
+    fn changeset_step_keeps_the_cause_where_the_dashboard_shows_it() {
+        let mut out = run_self("--no-such-flag").expect("run test binary");
+        out.stderr = b"error: the cause\n\none\ntwo\nthree\nfour\n".to_vec();
+        let res = changeset_outcome(Ok(out));
+        assert_eq!(res.sub_lines, ["error: the cause", "one", "two"]);
+    }
+
+    #[test]
+    fn changeset_step_reports_the_exit_status_when_stderr_is_empty() {
+        let mut out = run_self("--no-such-flag").expect("run test binary");
+        out.stderr.clear();
+        let res = changeset_outcome(Ok(out));
+        assert_eq!(res.status, StepStatus::Fail);
+        assert_eq!(res.sub_lines.len(), 1);
+    }
+
+    #[test]
+    fn changeset_step_fails_when_the_command_cannot_start() {
+        let res = changeset_outcome(Command::new("resq-no-such-program").output());
+        assert_eq!(res.status, StepStatus::Fail);
+        assert!(!res.sub_lines.is_empty(), "the reason must be shown");
+    }
+
+    #[test]
+    fn changeset_step_is_skipped_when_no_bump_is_wanted() {
+        let res = step_changeset(Path::new("."), &ChangesetResponse::None, "");
+        assert_eq!(res.status, StepStatus::Skip);
     }
 
     #[test]
