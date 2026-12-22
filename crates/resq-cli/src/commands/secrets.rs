@@ -592,6 +592,66 @@ fn pinned_action_sha(line: &str) -> Option<&str> {
     (sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit())).then_some(sha)
 }
 
+/// Returns the commit SHA of an entry in a gh-aw `actions-lock.json`, or
+/// `None`.
+///
+/// `gh aw compile` resolves every action it uses to a commit and records it as
+/// `"sha": "<40 hex>"`. It is the JSON twin of a `uses:` pin and carries the
+/// same supply-chain guarantee, so it earns the same exemption — without it,
+/// regenerating the lock file cannot be committed.
+///
+/// Returns the SHA rather than a bool so the caller can suppress only the
+/// finding whose match IS that SHA, for the reasons given on
+/// [`pinned_action_sha`].
+///
+/// Deliberately narrow: the key must be exactly `sha`, and the value exactly
+/// 40 hex characters. A longer digest is not a commit and is still reported.
+fn actions_lock_sha(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix("\"sha\"")?;
+    let rest = rest.trim_start().strip_prefix(':')?;
+    let rest = rest.trim_start().strip_prefix('"')?;
+    let (sha, _) = rest.split_once('"')?;
+    (sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit())).then_some(sha)
+}
+
+/// Returns the source digests on a gh-aw lock file's metadata line.
+///
+/// `gh aw compile` writes one `# gh-aw-metadata: {...}` comment into every
+/// generated `.lock.yml`. Two of its fields, `frontmatter_hash` and
+/// `body_hash`, are SHA-256 digests of the workflow source, used to detect
+/// drift between that source and the compiled output. At 64 hex characters
+/// they are indistinguishable from a credential by entropy alone, so without
+/// this every recompile of an agentic workflow trips the high-entropy rule —
+/// and the only way out would be to allowlist the whole generated file, which
+/// blinds the scanner to a real secret compiled into it later.
+///
+/// Returns the values rather than a bool so the caller can suppress only the
+/// finding whose match IS one of them, for the reasons given on
+/// [`pinned_action_sha`]: excusing the line would let the metadata comment
+/// shield anything parked beside it.
+///
+/// Deliberately narrow:
+/// * the line must start with the `# gh-aw-metadata:` marker the compiler
+///   writes, after optional whitespace;
+/// * only the two digest fields are read. Naming them keeps a field added to
+///   the metadata later from being excused without anyone deciding to;
+/// * each value must be exactly 64 hex characters. If the compiler changes
+///   digest, the exemption lapses and the finding is reported again, which is
+///   the safe direction to fail.
+fn gh_aw_metadata_hashes(line: &str) -> Vec<&str> {
+    let Some(json) = line.trim_start().strip_prefix("# gh-aw-metadata:") else {
+        return Vec::new();
+    };
+    ["\"frontmatter_hash\":\"", "\"body_hash\":\""]
+        .iter()
+        .filter_map(|key| {
+            let (_, after) = json.split_once(key)?;
+            let (value, _) = after.split_once('"')?;
+            (value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())).then_some(value)
+        })
+        .collect()
+}
+
 // ── Git File Collection ───────────────────────────────────────────────────────
 
 fn get_git_files(root: &Path, staged: bool) -> Vec<PathBuf> {
@@ -768,7 +828,11 @@ fn scan_line(
         // would suppress the token sitting beside it.
         if rule.name.contains("Hex")
             && (is_known_non_secret_hex(line)
-                || pinned_action_sha(line).is_some_and(|sha| sha.eq_ignore_ascii_case(matched)))
+                || pinned_action_sha(line).is_some_and(|sha| sha.eq_ignore_ascii_case(matched))
+                || actions_lock_sha(line).is_some_and(|sha| sha.eq_ignore_ascii_case(matched))
+                || gh_aw_metadata_hashes(line)
+                    .iter()
+                    .any(|hash| hash.eq_ignore_ascii_case(matched)))
         {
             continue;
         }
@@ -1311,6 +1375,92 @@ mod tests {
         assert!(!is_known_non_secret_hex(
             "      - uses: actions/checkout@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         ));
+    }
+
+    // ── actions_lock_sha ────────────────────────────────────────────
+
+    #[test]
+    fn lock_entry_sha_parses() {
+        let line = format!("      \"sha\": \"{SHA_A}\"");
+        assert_eq!(actions_lock_sha(&line), Some(SHA_A));
+    }
+
+    #[test]
+    fn lock_entry_sha_tolerates_trailing_comma() {
+        let line = format!("  \"sha\": \"{SHA_A}\",");
+        assert_eq!(actions_lock_sha(&line), Some(SHA_A));
+    }
+
+    #[test]
+    fn lock_entry_sha_requires_the_sha_key() {
+        // Same shape under a different key is not a pin and must be reported.
+        let line = format!("  \"token\": \"{SHA_A}\"");
+        assert_eq!(actions_lock_sha(&line), None);
+    }
+
+    #[test]
+    fn lock_entry_sha_requires_forty_hex_chars() {
+        // A 64-char digest is not a commit, so the exemption must not apply.
+        let line = format!("  \"sha\": \"{HASH_C}\"");
+        assert_eq!(actions_lock_sha(&line), None);
+        assert_eq!(actions_lock_sha("  \"sha\": \"v1.4.8\""), None);
+    }
+
+    // ── gh_aw_metadata_hashes ─────────────────────────────────────
+    //
+    // Fixture digests are zero-entropy repeats for the same reason the pin
+    // fixtures above are: 64 hex characters exercise the path without being
+    // secret-shaped, so the scanner does not flag its own tests.
+
+    const HASH_C: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    const HASH_D: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+
+    fn metadata_line() -> String {
+        format!(
+            "# gh-aw-metadata: {{\"schema_version\":\"v4\",\"frontmatter_hash\":\"{HASH_C}\",\"body_hash\":\"{HASH_D}\",\"compiler_version\":\"v1.4.8\"}}"
+        )
+    }
+
+    #[test]
+    fn metadata_returns_both_digests() {
+        assert_eq!(
+            gh_aw_metadata_hashes(&metadata_line()),
+            vec![HASH_C, HASH_D]
+        );
+    }
+
+    #[test]
+    fn metadata_requires_the_compiler_marker() {
+        // The same JSON without the marker is ordinary content and stays
+        // scanned: only the line gh-aw generates earns the exemption.
+        let line = metadata_line().replace("# gh-aw-metadata:", "# notes:");
+        assert!(gh_aw_metadata_hashes(&line).is_empty());
+    }
+
+    #[test]
+    fn metadata_requires_sixty_four_hex_chars() {
+        // If the compiler switches digest, the exemption lapses and the
+        // finding is reported again — the safe direction to fail.
+        let line = metadata_line().replace(HASH_C, SHA_A);
+        assert_eq!(gh_aw_metadata_hashes(&line), vec![HASH_D]);
+    }
+
+    #[test]
+    fn metadata_does_not_excuse_a_token_beside_it() {
+        // scan_line compares these spans against the regex match, so a token
+        // appended to the comment is a different value and is still reported.
+        let line = format!("{} token=BBBB", metadata_line()).replace("BBBB", SHA_B);
+        let hashes = gh_aw_metadata_hashes(&line);
+        assert_eq!(hashes, vec![HASH_C, HASH_D]);
+        assert!(!hashes.contains(&SHA_B));
+    }
+
+    #[test]
+    fn non_secret_hex_does_not_cover_generated_hashes() {
+        // These paths live in scan_line so the caller can compare spans.
+        // Guard against them drifting into the line-level helper.
+        assert!(!is_known_non_secret_hex(&metadata_line()));
+        assert!(!is_known_non_secret_hex(&format!("  \"sha\": \"{SHA_A}\"")));
     }
 
     // ── is_binary ────────────────────────────────────────────────────────────
