@@ -209,6 +209,26 @@ impl App {
         }
     }
 
+    /// Takes the user's answer to the changeset prompt and dismisses it.
+    ///
+    /// Dismissing here, rather than when the worker's `Finished` arrives, means
+    /// an Enter pressed in between cannot record a second changeset.
+    fn answer_prompt(&mut self) -> ChangesetResponse {
+        self.prompting_idx = None;
+        match self.changeset_selector {
+            1 => ChangesetResponse::Patch,
+            2 => ChangesetResponse::Minor,
+            3 => ChangesetResponse::Major,
+            _ => ChangesetResponse::None,
+        }
+    }
+
+    /// Whether the dashboard may close without a key press: the worker is done,
+    /// nobody aborted, and no prompt is still waiting for an answer.
+    fn can_auto_exit(&self) -> bool {
+        self.done && !self.aborted && self.prompting_idx.is_none()
+    }
+
     fn counts(&self) -> (usize, usize, usize, usize) {
         let mut p = 0;
         let mut f = 0;
@@ -1050,10 +1070,7 @@ pub async fn run(args: PreCommitArgs) -> Result<()> {
             done_at = Some(Instant::now());
         }
         if let Some(t) = done_at {
-            if t.elapsed() > Duration::from_millis(500)
-                && !app.aborted
-                && app.prompting_idx.is_none()
-            {
+            if t.elapsed() > Duration::from_millis(500) && app.can_auto_exit() {
                 break;
             }
         }
@@ -1091,12 +1108,7 @@ pub async fn run(args: PreCommitArgs) -> Result<()> {
                                 app.entering_message = true;
                             }
                             KeyCode::Enter => {
-                                let resp = match app.changeset_selector {
-                                    1 => ChangesetResponse::Patch,
-                                    2 => ChangesetResponse::Minor,
-                                    3 => ChangesetResponse::Major,
-                                    _ => ChangesetResponse::None,
-                                };
+                                let resp = app.answer_prompt();
                                 if app.changeset_selector > 0 {
                                     let bump = match resp {
                                         ChangesetResponse::Patch => "patch",
@@ -1217,7 +1229,56 @@ fn run_plain(
 
 #[cfg(test)]
 mod tests {
-    use super::is_vendored;
+    use super::{build_step_list, is_vendored, App, ChangesetResponse, StepMsg, StepStatus};
+    use std::time::Duration;
+
+    /// An app showing the changeset prompt, as after `StepMsg::PromptChangeset`.
+    fn prompting_app(selector: usize) -> (App, usize) {
+        let mut app = App::new(build_step_list(true, true, false));
+        let idx = app.steps.len() - 1;
+        app.apply(StepMsg::PromptChangeset(idx));
+        app.changeset_selector = selector;
+        (app, idx)
+    }
+
+    #[test]
+    fn dashboard_can_close_after_the_changeset_prompt_is_answered() {
+        // `prompting_idx` was set by the prompt and never cleared, so the
+        // dashboard stayed open forever and Esc (an abort) was the only way out.
+        for selector in 0..=3 {
+            let (mut app, idx) = prompting_app(selector);
+
+            let _ = app.answer_prompt();
+            app.apply(StepMsg::Finished(
+                idx,
+                StepStatus::Pass,
+                None,
+                vec![],
+                Duration::ZERO,
+            ));
+            app.apply(StepMsg::AllDone);
+
+            assert!(app.can_auto_exit(), "stuck after selector {selector}");
+        }
+    }
+
+    #[test]
+    fn answering_dismisses_the_prompt_before_the_worker_replies() {
+        // No `Finished` applied yet, on purpose: Enter only records a bump while
+        // `prompting_idx` is set, and a key press can beat `Finished`.
+        let (mut app, _) = prompting_app(1);
+
+        assert!(matches!(app.answer_prompt(), ChangesetResponse::Patch));
+
+        assert!(app.prompting_idx.is_none());
+    }
+
+    #[test]
+    fn dashboard_stays_open_while_the_prompt_is_unanswered() {
+        let (mut app, _) = prompting_app(0);
+        app.apply(StepMsg::AllDone);
+        assert!(!app.can_auto_exit());
+    }
 
     #[test]
     fn vendor_is_matched_at_the_repository_root() {
