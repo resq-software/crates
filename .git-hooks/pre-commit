@@ -113,6 +113,21 @@ if [ -n "$HSKIP_BAD" ]; then
     HSKIP_SET=' '
 fi
 
+# RESQ_PRECOMMIT_SKIP was this hook's own granular list before GIT_HOOKS_SKIP
+# grew per-hook tokens. It is no longer read anywhere. Saying so is the whole
+# point: ignoring it in silence runs the checks a developer asked to skip and
+# leaves them guessing why, which is the same class of bug as a skip that
+# disables more than it names. The tokens are identical, so the fix is a
+# rename, and the reason it was ever a separate variable — that
+# GIT_HOOKS_SKIP=audit also blanket-skipped commit-msg — no longer holds.
+if [ -n "${RESQ_PRECOMMIT_SKIP:-}" ]; then
+    printf '\n⚠️  RESQ_PRECOMMIT_SKIP=%s is set but is no longer read.\n' \
+        "$RESQ_PRECOMMIT_SKIP" >&2
+    printf '   GIT_HOOKS_SKIP replaced it, takes the same tokens, and scopes them\n' >&2
+    printf '   per hook, so a narrow skip no longer reaches commit-msg.\n' >&2
+    printf '   Use instead:  GIT_HOOKS_SKIP=%q\n\n' "$RESQ_PRECOMMIT_SKIP" >&2
+fi
+
 # hskip <token> — true when this invocation must skip that check.
 hskip() {
     if [ "$HSKIP_ALL" = 1 ]; then return 0; fi
