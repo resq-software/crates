@@ -295,14 +295,21 @@ if command -v git-lfs >/dev/null 2>&1; then
     fi
 elif [ -n "$(git ls-files ':(attr:filter=lfs)' 2>/dev/null | head -n 1)" ] \
     || [ -n "$(git ls-files -z '*.gitattributes' 2>/dev/null \
-        | xargs -0 -r grep -lE '^[^#]*filter=lfs' 2>/dev/null | head -n 1)" ]; then
+        | xargs -0 -r grep -lE '^[[:space:]]*[^#[:space:]].*filter=lfs' 2>/dev/null | head -n 1)" ]; then
     # LFS-tracked paths but no git-lfs binary: pushing now sends pointer files
     # and leaves the objects behind. Refuse, as the hook `git lfs install`
     # writes does.
     #
-    # `^[^#]*filter=lfs` so a commented-out rule does not count. A .gitattributes
-    # holding only `# *.bin filter=lfs` describes no LFS content, and refusing
-    # that push rejects one that was perfectly fine.
+    # A commented-out rule must not count: a .gitattributes holding only
+    # `# *.bin filter=lfs` describes no LFS content, and refusing that push
+    # rejects one that was perfectly fine.
+    #
+    # The test is "first non-whitespace character is not #", which is git's own
+    # rule, rather than "no # before filter=lfs". Those differ on a real and
+    # legal line: `"#*.bin" filter=lfs` carries the # inside a quoted pattern
+    # and IS active -- `git check-attr filter -- '#one.bin'` reports
+    # `filter: lfs` -- so the narrower test would miss it and stay silent about
+    # a repository that genuinely needs git-lfs.
     #
     # This probe is best-effort by nature: it reads the current checkout, so it
     # shares the blind spot described above and can miss an LFS branch pushed
