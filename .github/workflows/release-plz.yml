@@ -54,7 +54,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      actions: write   # required to dispatch release.yml below
     outputs:
       releases_created: ${{ steps.release-plz.outputs.releases_created }}
       releases: ${{ steps.release-plz.outputs.releases }}
@@ -63,68 +62,29 @@ jobs:
         with:
           fetch-depth: 0
           # Do NOT persist credentials in .git/config — release-plz-action
-          # reads GITHUB_TOKEN from the env block below for git push and API
+          # reads the App token from the env block below for git push and API
           # calls, so persisting credentials only widens the leak surface
           # (zizmor artipacked audit).
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@7e38f4b43b4db5c8dd498af069a4f6196df1d067 # master
         with:
           toolchain: stable
+      # A PR opened with GITHUB_TOKEN cannot trigger `pull_request` workflows.
+      # That is a GitHub rule, not a configuration mistake, and it meant the
+      # release PR never produced the `required` status check the ruleset asks
+      # for -- so every release had to be merged with an admin bypass. The App
+      # token is a different identity, so its PR triggers checks normally.
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app-token
+        with:
+          app-id: ${{ vars.RELEASE_PLZ_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PLZ_APP_PRIVATE_KEY }}
       - id: release-plz
         uses: MarcoIeni/release-plz-action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5.148
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
-      # Tags pushed by this job run under GITHUB_TOKEN, which by design
-      # does NOT trigger downstream `on: push: tags:` workflows. Read the
-      # action's `releases` JSON output and dispatch release.yml explicitly
-      # for each newly-cut resq-cli-v* tag — workflow_dispatch IS allowed
-      # from GITHUB_TOKEN, so the hop works without a PAT.
-      - name: Dispatch release.yml for new binary-crate tags
-        # `releases` is the JSON output and is the literal string "[]" when
-        # nothing was released — non-empty, so the old `!= ''` guard was
-        # always true and this step ran on every no-op. `releases_created`
-        # is the purpose-built boolean.
-        if: steps.release-plz.outputs.releases_created == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASES: ${{ steps.release-plz.outputs.releases }}
-        run: |
-          set -euo pipefail
-          # Must match release.yml's `guard` allowlist and the crates carrying
-          # `git_release_enable = false` in release-plz.toml. A crate missing
-          # here gets a tag and a bare release with no binaries; a crate here
-          # but not in release-plz.toml gets its release published by
-          # release-plz first, and release.yml then fails loudly because an
-          # immutable release cannot take new assets.
-          echo "$RELEASES" \
-            | jq -r '.[]
-                | select(.package_name
-                    | IN("resq-cli", "resq-bin", "resq-clean", "resq-flame", "resq-perf"))
-                | .tag' \
-            | while read -r tag; do
-                [ -z "$tag" ] && continue
-                echo "→ dispatching release.yml for tag=$tag"
-                # dry_run=false is REQUIRED here, not decorative. release.yml
-                # defaults it to true so that a human pressing "Run workflow"
-                # cannot accidentally publish an immutable release. This
-                # dispatch is the one caller that genuinely means to publish —
-                # and because the tag above was pushed by GITHUB_TOKEN, the
-                # `on: push: tags:` path never fires, so this is the ONLY way a
-                # resq-cli release is ever produced. Omitting it would take the
-                # safe default and silently ship nothing: five green builds and
-                # no release.
-                #
-                # --ref runs release.yml AT the tag, so its build provenance
-                # names the tagged commit rather than whatever master is by
-                # then. release.yml's guard refuses a publishing run without it.
-                gh workflow run release.yml \
-                  --repo "$GITHUB_REPOSITORY" \
-                  --ref "$tag" \
-                  -f tag="$tag" \
-                  -f dry_run=false
-              done
 
   # Provenance and an SBOM for the crates this run published to crates.io.
   # The binary releases get theirs in release.yml. This is its own job so the
