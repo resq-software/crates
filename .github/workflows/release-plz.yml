@@ -79,6 +79,13 @@ jobs:
         with:
           app-id: ${{ vars.RELEASE_PLZ_APP_ID }}
           private-key: ${{ secrets.RELEASE_PLZ_APP_PRIVATE_KEY }}
+          # Scope the minted token rather than inheriting whatever the
+          # installation happens to hold (zizmor: app token inherits blanket
+          # installation permissions). The App is configured with exactly
+          # these two today, so this changes nothing now -- it is here so that
+          # widening the App later does not silently widen this token too.
+          permission-contents: write
+          permission-pull-requests: write
       - id: release-plz
         uses: MarcoIeni/release-plz-action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5.148
         env:
