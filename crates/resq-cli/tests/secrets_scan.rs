@@ -319,3 +319,31 @@ fn history_scan_does_not_depend_on_the_users_git_config() {
         assert!(!failed(&scan(&sub, &["--history"])), "{key}={value}");
     }
 }
+
+#[test]
+fn a_history_finding_names_the_line_in_its_file() {
+    let dir = repo();
+    let root = dir.path();
+    std::fs::write(root.join("a.txt"), "1\n2\n3\n4\n5\n").unwrap();
+    std::fs::write(root.join("b.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n9\n").unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "seed"]);
+    std::fs::write(root.join("a.txt"), "1\n2\n3\n4\n5\n6\n").unwrap();
+    let body = format!("new\n1\n2\n3\n4\n5\n6\n7\nTOKEN={}\n9\n", fake_token());
+    commit_file(root, "a.txt", "1\n2\n3\n4\n5\n6\n", "more");
+    commit_file(root, "b.txt", &body, "leak");
+    let out = scan(root, &["--history"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("b.txt L9:"), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_allowlist_does_not_hide_the_file_it_points_to() {
+    let dir = repo();
+    let root = dir.path();
+    std::fs::write(root.join("prod.env"), format!("# TOKEN={}\n", fake_token())).unwrap();
+    std::os::unix::fs::symlink("prod.env", root.join(".secretsignore")).unwrap();
+    git(root, &["add", "-A"]);
+    assert!(failed(&scan(root, &["--git-only"])));
+}

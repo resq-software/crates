@@ -781,6 +781,8 @@ fn since_args(root: &Path, since: &str) -> Result<Vec<String>> {
 #[derive(Debug, PartialEq)]
 struct AddedLine {
     path: String,
+    /// Line number in the file as of that commit.
+    number: usize,
     text: String,
 }
 
@@ -849,12 +851,22 @@ fn relative_to_prefix(path: &str, prefix: &str) -> String {
     )
 }
 
+/// First line of the new file in a hunk header, `@@ -1,2 +3,4 @@`.
+fn hunk_start(header: &str) -> usize {
+    header
+        .split_once(" +")
+        .and_then(|(_, new)| new.split([',', ' ']).next())
+        .and_then(|start| start.parse().ok())
+        .unwrap_or(0)
+}
+
 fn parse_history(log: &str) -> Vec<(String, Vec<AddedLine>)> {
     let mut result: Vec<(String, Vec<AddedLine>)> = Vec::new();
     let mut path = String::new();
     // Only the header before the first hunk names files. Inside a hunk, a line
     // that looks like `+++ b/x` is added text.
     let mut in_hunk = false;
+    let mut number = 0;
 
     for line in log.lines() {
         if line.len() == 40 && line.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -864,6 +876,7 @@ fn parse_history(log: &str) -> Vec<(String, Vec<AddedLine>)> {
             path.clear();
         } else if line.starts_with("@@ ") {
             in_hunk = true;
+            number = hunk_start(line);
         } else if !in_hunk {
             if let Some(name) = line.strip_prefix("+++ ") {
                 // git quotes names holding a quote or control character, and
@@ -875,9 +888,13 @@ fn parse_history(log: &str) -> Vec<(String, Vec<AddedLine>)> {
             if let Some((_, added)) = result.last_mut() {
                 added.push(AddedLine {
                     path: path.clone(),
+                    number,
                     text: text.to_string(),
                 });
             }
+            number += 1;
+        } else if !line.starts_with(['-', '\\']) {
+            number += 1;
         }
     }
     result.retain(|(_, added)| !added.is_empty());
@@ -1002,7 +1019,14 @@ fn scoped_entry<'a>(entry: &'a str, file: &str) -> Option<(&'a str, &'a str)> {
 /// The allowlist's path relative to `root`, as findings name it, or `None` when
 /// it does not exist or lies outside.
 fn allowlist_rel_path(root: &Path, allowlist: &Path) -> Option<String> {
-    let allowlist = allowlist.canonicalize().ok()?;
+    // Only the directory is resolved: if the allowlist is a link, the file it
+    // points to is still scanned.
+    let dir = std::path::absolute(allowlist)
+        .ok()?
+        .parent()?
+        .canonicalize()
+        .ok()?;
+    let allowlist = dir.join(allowlist.file_name()?);
     let rel = allowlist.strip_prefix(root.canonicalize().ok()?).ok()?;
     Some(rel.to_string_lossy().into_owned())
 }
@@ -1137,14 +1161,14 @@ pub async fn run(args: SecretsArgs) -> Result<()> {
 
         diffs.par_iter().for_each(|(hash, lines)| {
             let mut local: Vec<(String, Finding)> = Vec::new();
-            for (i, line) in lines.iter().enumerate() {
+            for line in lines {
                 if allowlist_file.as_ref() == Some(&line.path) {
                     continue;
                 }
                 let mut findings: Vec<Finding> = Vec::new();
                 scan_line(
                     &line.text,
-                    i,
+                    line.number.saturating_sub(1),
                     // Ends in the path, so path rules work as on the tree.
                     &format!("commit:{}/{}", &hash[..8], line.path),
                     &rules,
