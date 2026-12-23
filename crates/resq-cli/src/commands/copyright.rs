@@ -329,8 +329,10 @@ fn build_header(style: &CommentStyle, license_text: &str) -> String {
 /// Compiled regexes, initialized once.
 #[allow(clippy::expect_used)]
 static HEADER_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    Regex::new(r"(?i)copyright\s*(?:(?:\(c\)|©)\s*)?\d{4}|SPDX-License-Identifier:")
-        .expect("Static regex pattern is valid")
+    Regex::new(
+        r"(?i)copyright\s*(?:(?:\(c\)|©)\s*)?\d{4}|SPDX-(?:License-Identifier|FileCopyrightText):",
+    )
+    .expect("Static regex pattern is valid")
 });
 
 /// Check whether `content` contains a copyright header, anywhere in the file.
@@ -480,6 +482,15 @@ static LEGAL_SUFFIXES: &[&str] = &["inc", "corp", "ltd", "co", "llc", "plc", "gm
 fn detect_header_license(head: &str) -> Option<&'static str> {
     // Prefer an explicit SPDX tag if present.
     if let Some(caps) = SPDX_RE.captures(head) {
+        // A choice or combination of licences is none of the supported ones.
+        let rest = caps.get(0).map_or("", |m| &head[m.end()..]);
+        let line = rest.lines().next().unwrap_or("");
+        if [" OR ", " AND ", " WITH "]
+            .iter()
+            .any(|op| line.contains(op))
+        {
+            return None;
+        }
         let id = caps.get(1).map_or("", |m| m.as_str());
         return match id.to_ascii_lowercase().as_str() {
             "apache-2.0" => Some("apache-2.0"),

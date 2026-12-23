@@ -126,13 +126,20 @@ const LINE_MARKERS: &[&str] = &["//!", "///", "//", "#", "--", ";;"];
 /// the line after one is header text only if it is recognised itself.
 #[allow(clippy::expect_used)]
 static NOTICE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^\W*(?:(?:c\)\s*)?copyright\s*(?:\(c\)|©)?\s*\d{4}|spdx-(?:license-identifier|filecopyrighttext):|all rights reserved)")
+    Regex::new(r"(?i)^\W*(?:(?:c\)\s*)?copyright\s*(?:\(c\)|©)?\s*\d{4}|spdx-(?:license-identifier|filecopyrighttext):|all rights reserved\W*$)")
         .expect("Static regex pattern is valid")
 });
 
 #[allow(clippy::expect_used)]
 static LICENCE_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^spdx-license-identifier:").expect("Static regex pattern is valid")
+});
+
+/// A licence tag with nothing after its expression.
+#[allow(clippy::expect_used)]
+static WHOLE_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^[\w-]+:\s*\(*[\w.+-]+\)*(?:\s+(?:or|and|with)\s+\(*[\w.+-]+\)*)*\W*$")
+        .expect("Static regex pattern is valid")
 });
 
 /// A licence name on a line of its own, as some headers have above the notice.
@@ -145,10 +152,8 @@ static TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("Static regex pattern is valid")
 });
 
-/// A short licence statement, as used instead of a full licence text.
-///
-/// A match is replaced, so this only takes wording that cannot be about
-/// anything else. A line it misses is kept, which is the better mistake.
+/// How a short licence statement starts, as used instead of a full licence
+/// text. It is replaced only if the whole line passes [`is_licence_wording`].
 #[allow(clippy::expect_used)]
 static STATEMENT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
@@ -175,18 +180,32 @@ static TERMS_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("Static regex pattern is valid")
 });
 
-/// The end of a line whose sentence plainly goes on, and the start of a line
-/// that plainly continues one.
+/// The end of a line whose sentence plainly goes on.
 #[allow(clippy::expect_used)]
 static GOES_ON_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:,|\b(?:the|an?|in|at|of|for|to|and|or|under|see|with|by|from|this|its))$")
         .expect("Static regex pattern is valid")
 });
-#[allow(clippy::expect_used)]
-static CONTINUES_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:in|at|of|for|to|and|or|under|with|from|that|which)\b")
-        .expect("Static regex pattern is valid")
-});
+
+/// Every word a short licence statement may use. One other word, and the line
+/// may be about something else, so it is not removed.
+const STATEMENT_WORDS: &str = " a all an and any apache applicable are as at binary bsd by charge \
+    clause code conditions confidential copy copying details directory distributed dual either \
+    express file files folder for found free full general gnu governed gpl granted hereby http \
+    https implied in information is lgpl library licence licences license licensed licenses md mit \
+    more mozilla no of on opensource option or org permission please program project proprietary \
+    public redistribution refer released repo repository reserved rights root see software source \
+    terms text that the this to top tree txt under use v version with www you your ";
+
+fn is_licence_wording(line: &str) -> bool {
+    let is_number = |word: &str| word.chars().all(|c| c.is_ascii_digit());
+    let line = words(line);
+    // A separator or a bare number says nothing about a licence.
+    line.split_whitespace().any(|word| !is_number(word))
+        && line
+            .split_whitespace()
+            .all(|word| is_number(word) || STATEMENT_WORDS.contains(&format!(" {word} ")))
+}
 
 /// The words of every supported licence text, for [`is_licence_text`].
 static LICENCE_WORDS: LazyLock<Vec<String>> = LazyLock::new(|| {
@@ -210,16 +229,23 @@ fn words(text: &str) -> String {
     out
 }
 
-/// Whether `line` is a stretch of a supported licence text, however wrapped.
-/// `follows` is whether the line above it is one, which a fragment of a few
-/// words needs to count.
-fn is_licence_text(line: &str, follows: bool) -> bool {
+/// Whether `text` is a stretch of a supported licence text, however wrapped.
+fn is_stretch(text: &str) -> bool {
+    let text = words(text);
+    text.len() > 1 && LICENCE_WORDS.iter().any(|licence| licence.contains(&text))
+}
+
+/// Whether `line` is licence text: a stretch of a few words, or a shorter one
+/// that carries on from `above`, the licence line before it.
+fn is_licence_text(line: &str, above: Option<&str>) -> bool {
     const ENOUGH_WORDS: usize = 4;
-    let line = words(line);
-    let count = line.split_whitespace().count();
-    count > 0
-        && (follows || count >= ENOUGH_WORDS)
-        && LICENCE_WORDS.iter().any(|text| text.contains(&line))
+    (words(line).split_whitespace().count() >= ENOUGH_WORDS && is_stretch(line))
+        || above.is_some_and(|above| carries_on(above, line))
+}
+
+fn carries_on(above: &str, line: &str) -> bool {
+    // A separator has no words and would carry on from anything.
+    line.contains(char::is_alphanumeric) && is_stretch(&format!("{above} {line}"))
 }
 
 /// Length of the shebang line, with its newline. `#![` opens a Rust attribute.
@@ -436,6 +462,8 @@ impl LineKind {
 fn header_extent(lines: &[&str], own_end: usize) -> Result<Extent, &'static str> {
     const MIXED: &str = "other text sits inside it";
     const UNFINISHED: &str = "its last sentence may go on";
+    const UNSURE: &str = "a line may be part of it or not";
+    const SECOND_LICENCE: &str = "more licence text follows it";
 
     let notice = lines.iter().position(|l| is_notice(l)).unwrap_or(0);
     let mut first = notice;
@@ -454,6 +482,8 @@ fn header_extent(lines: &[&str], own_end: usize) -> Result<Extent, &'static str>
     let mut other_text = false;
     let mut gap_in_licence_text = false;
     let mut unfinished = false;
+    let mut has_licence = false;
+    let mut last_licence_line = None;
     for (i, line) in lines.iter().enumerate().skip(notice) {
         if line.is_empty() {
             above = None;
@@ -461,26 +491,43 @@ fn header_extent(lines: &[&str], own_end: usize) -> Result<Extent, &'static str>
             gap_in_licence_text = false;
             continue;
         }
-        let licence_text = is_licence_text(line, above == Some(LineKind::LicenceText));
+        let licence_text = is_licence_text(line, last_licence_line);
+        if i >= own_end {
+            // Another comment is part of the header only if it holds the licence
+            // the header lacks, or the rest of it. Otherwise it is about the code.
+            let is_rest = last_licence_line.is_some_and(|above| carries_on(above, line));
+            let is_licence = licence_text || LICENCE_TAG_RE.is_match(line);
+            if !is_rest && (has_licence || !is_licence) {
+                if licence_text {
+                    return Err(SECOND_LICENCE);
+                }
+                break;
+            }
+        }
+        let goes_on = above.is_some_and(LineKind::is_prose) && !ends_sentence(lines[i - 1]);
         let kind = if licence_text {
             LineKind::LicenceText
-        } else if i >= own_end && !LICENCE_TAG_RE.is_match(line) {
-            // Only the licence can go on in another comment.
-            break;
         } else if NOTICE_RE.is_match(line) {
+            if LICENCE_TAG_RE.is_match(line) && !WHOLE_TAG_RE.is_match(line) {
+                return Err(UNSURE);
+            }
             LineKind::Notice
         } else if STATEMENT_RE.is_match(line) {
-            LineKind::Statement
-        } else if above.is_some_and(LineKind::is_prose) && !ends_sentence(lines[i - 1]) {
-            if GOES_ON_RE.is_match(lines[i - 1]) || CONTINUES_RE.is_match(line) {
-                LineKind::Statement
-            } else {
-                unfinished = line.starts_with(char::is_lowercase);
-                LineKind::Other
+            if !is_licence_wording(line) {
+                return Err(UNSURE);
             }
+            LineKind::Statement
+        } else if goes_on && is_licence_wording(line) {
+            LineKind::Statement
         } else {
+            unfinished |= goes_on
+                && (GOES_ON_RE.is_match(lines[i - 1]) || line.starts_with(char::is_lowercase));
             LineKind::Other
         };
+        has_licence |= kind.is_prose() || LICENCE_TAG_RE.is_match(line);
+        if licence_text {
+            last_licence_line = Some(*line);
+        }
 
         if kind == LineKind::Other {
             let in_text = above == Some(LineKind::LicenceText) || gap_in_licence_text;

@@ -495,3 +495,100 @@ fn an_altered_last_licence_line_is_not_left_behind() {
     assert_eq!(after, altered);
     assert!(stdout.contains("Refusing to rewrite"), "{stdout}");
 }
+
+#[test]
+fn a_line_is_only_removed_when_all_of_it_is_licence_wording() {
+    let head = "# Copyright 2024 ResQ\n";
+    let tag = "# SPDX-License-Identifier: Apache-2.0\n";
+    let under = "# Licensed under the Apache License, Version 2.0\n";
+    for (header, text) in [
+        (under, "# to run: make test (needs docker)\n"),
+        (under, "# and must be run as root\n"),
+        (under, "# with CC=clang\n"),
+        (
+            tag,
+            "# see LICENSE-THIRD-PARTY: the function below is from Bob (MIT)\n",
+        ),
+        (
+            tag,
+            "# Licensed under a separate agreement: vendored parser by Bob\n",
+        ),
+        (tag, "# License: MIT for the parser by Bob\n"),
+    ] {
+        for args in [&[][..], &["--relicense", "--force"]] {
+            let (after, _) = rewrite("a.yml", &format!("{head}{header}{text}y: 1\n"), args);
+            assert!(after.contains(text), "{args:?} lost {text:?}:\n{after}");
+        }
+    }
+    let full = lines("#", OLD);
+    for word in ["# Software\n", "# Conditions\n"] {
+        let (after, _) = rewrite("a.yml", &format!("{full}{word}y: 1\n"), &[]);
+        assert!(after.contains(word), "{after}");
+    }
+}
+
+#[test]
+fn a_licence_for_the_code_below_is_kept() {
+    let mit = "# SPDX-License-Identifier: MIT\n";
+    let (after, _) = rewrite("a.yml", &format!("{SHORT}\n{mit}y: 1\n"), &[]);
+    assert_eq!(after, format!("{}\n{mit}y: 1\n", lines("#", NEW)));
+
+    let content = format!("{}\n{mit}y: 1\n", lines("#", NEW));
+    let tmp = repo();
+    std::fs::write(tmp.path().join("a.yml"), &content).expect("write fixture");
+    let out = copyright(tmp.path(), &["--check", "a.yml"]);
+    assert!(out.status.success(), "{out:?}");
+
+    let text = "# Permission is hereby granted, free of charge, to any person obtaining a copy\n";
+    for args in [&[][..], &["--relicense", "--force"]] {
+        let (after, _) = rewrite("a.yml", &format!("{SHORT}\n{text}y: 1\n"), args);
+        assert!(after.contains(text), "{args:?}:\n{after}");
+    }
+}
+
+#[test]
+fn licence_paragraphs_split_by_blank_lines_are_one_header() {
+    let split = lines("#", OLD).replace("#\n", "\n");
+    let (after, _) = rewrite("a.yml", &format!("{split}\n# Keep me.\ny: 1\n"), &[]);
+    assert_eq!(after, format!("{}\n# Keep me.\ny: 1\n", lines("#", NEW)));
+}
+
+#[test]
+fn a_file_copyright_tag_alone_is_a_header() {
+    for content in [
+        "/*\n * SPDX-FileCopyrightText: 2019 Jane Doe\n */\nfn f() {}\n",
+        "// SPDX-FileCopyrightText: 2024 ResQ\nfn f() {}\n",
+    ] {
+        assert_eq!(rewrite("a.rs", content, &[]).0, content);
+    }
+}
+
+#[test]
+fn a_choice_of_licences_is_not_narrowed() {
+    for expression in ["Apache-2.0 OR MIT", "(Apache-2.0 AND MIT)"] {
+        let content =
+            format!("# Copyright 2024 ResQ\n# SPDX-License-Identifier: {expression}\ny: 1\n");
+        assert_eq!(rewrite("a.yml", &content, &["--force"]).0, content);
+    }
+}
+
+#[test]
+fn lines_that_only_start_or_look_like_a_notice_are_kept() {
+    let head = "# Copyright 2024 ResQ\n";
+    let under = "# Licensed under the Apache License, Version 2.0\n";
+    let tag = "# SPDX-License-Identifier: Apache-2.0\n";
+    for (header, text) in [
+        (under, "# ------------------------\n"),
+        (under, "# 8080\n"),
+        (tag, "# All rights reserved for the admin role; see ops.\n"),
+        (
+            "",
+            "# SPDX-License-Identifier: Apache-2.0 (parser.sh is MIT, by Bob)\n",
+        ),
+    ] {
+        for args in [&[][..], &["--relicense", "--force"]] {
+            let (after, _) = rewrite("a.yml", &format!("{head}{header}{text}y: 1\n"), args);
+            assert!(after.contains(text), "{args:?} lost {text:?}:\n{after}");
+        }
+    }
+}
