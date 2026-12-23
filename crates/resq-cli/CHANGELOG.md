@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.6](https://github.com/resq-software/crates/releases/tag/resq-cli-v0.5.6) - 2026-12-23
+
+### Fixed
+
+- *(resq-cli)* Make path::pattern entries in .secretsignore work ([#305](https://github.com/resq-software/crates/pull/305))
+- *(resq-cli)* Scan what the commit holds, and fail on history findings ([#302](https://github.com/resq-software/crates/pull/302))
+- *(resq-cli)* Stop pre-commit from widening or splitting a commit ([#298](https://github.com/resq-software/crates/pull/298))
+
+
 ## [0.5.5](https://github.com/resq-software/crates/releases/tag/resq-cli-v0.5.5) - 2026-12-23
 
 ### Fixed
