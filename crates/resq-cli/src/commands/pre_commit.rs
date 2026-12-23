@@ -506,21 +506,36 @@ fn staged_files_in(root: &Path, exts: &[&str]) -> Vec<String> {
         .filter(|f| exts.is_empty() || exts.iter().any(|ext| f.ends_with(ext)))
         .filter(|f| !is_vendored(f))
         .filter(|f| match std::fs::symlink_metadata(root.join(f)) {
+            Ok(meta) if meta.is_dir() => !is_submodule(root, f),
             Ok(meta) => meta.is_file(),
             Err(_) => !is_skip_worktree(root, f),
         })
         .collect()
 }
 
-/// Whether the index marks `file` skip-worktree, as sparse checkout does.
-fn is_skip_worktree(root: &Path, file: &str) -> bool {
+/// What `git ls-files <flag>` prints for the index entry of `file`, or nothing
+/// when git fails.
+fn index_entry(root: &Path, flag: &str, file: &str) -> Vec<u8> {
     Command::new("git")
         .env("GIT_LITERAL_PATHSPECS", "1")
-        .args(["ls-files", "-v", "-z", "--", file])
+        .args(["ls-files", flag, "-z", "--", file])
         .current_dir(root)
         .output()
-        // Lower case when the entry is assume-unchanged as well.
-        .is_ok_and(|out| out.status.success() && matches!(out.stdout.first(), Some(b'S' | b's')))
+        .ok()
+        .filter(|out| out.status.success())
+        .map_or_else(Vec::new, |out| out.stdout)
+}
+
+/// Whether the index marks `file` skip-worktree, as sparse checkout does. The
+/// tag is lower case when the entry is assume-unchanged as well.
+fn is_skip_worktree(root: &Path, file: &str) -> bool {
+    matches!(index_entry(root, "-v", file).first(), Some(b'S' | b's'))
+}
+
+/// Whether the index holds `file` as a submodule. A directory on disk does not
+/// tell: it may have replaced a staged file.
+fn is_submodule(root: &Path, file: &str) -> bool {
+    index_entry(root, "-s", file).starts_with(b"160000 ")
 }
 
 /// Whether a repo-relative path lies under a `vendor` directory.
@@ -674,24 +689,38 @@ fn refuse_restage(root: &Path, files: &[String], index_file: Option<&OsStr>) -> 
 
 /// How to get past a partly staged file. `git stash` resets the repository
 /// state, so during a merge, cherry-pick or revert it would drop that operation
-/// and the next commit would be an ordinary one.
+/// and the next commit would be an ordinary one. The advice there is to copy the
+/// file, not to save a patch: git writes no usable patch for a binary file or
+/// through an external diff tool.
 fn partly_staged_advice(root: &Path) -> &'static str {
-    let in_progress = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]
-        .iter()
-        .any(|head| {
-            Command::new("git")
-                .args(["rev-parse", "--verify", "--quiet", head])
-                .current_dir(root)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        });
+    let in_progress = [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "SQUASH_MSG",
+    ]
+    .iter()
+    .any(|name| git_state_exists(root, name));
     if in_progress {
-        "Stage the whole file, or save the rest (git diff > rest.patch) and git restore the file, then commit again. Do not stash: it drops the merge, cherry-pick or revert in progress."
+        "Stage the whole file, or copy the file elsewhere, git restore it, commit, and copy it back. Do not stash: it drops the merge, cherry-pick or revert in progress."
     } else {
         "Stage the whole file, or set the rest aside (git stash push --keep-index; popping it can conflict), then commit again."
     }
+}
+
+/// Whether git's own directory holds the state file `name`. Git resolves the
+/// path because a linked worktree keeps its own copy.
+fn git_state_exists(root: &Path, name: &str) -> bool {
+    Command::new("git")
+        .args(["rev-parse", "--git-path", name])
+        .current_dir(root)
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .is_some_and(|out| {
+            let path = String::from_utf8_lossy(&out.stdout);
+            root.join(path.trim_end_matches('\n')).exists()
+        })
 }
 
 /// What plain mode prints under a failed step: its reason and detail lines,
@@ -1514,8 +1543,9 @@ fn run_plain(
 mod tests {
     use super::{
         build_step_list, changeset_outcome, copyright_failure, failure_lines,
-        is_path_limited_commit, is_vendored, partly_staged, refuse_restage, restage,
-        staged_files_in, step_changeset, App, ChangesetResponse, StepMsg, StepResult, StepStatus,
+        is_path_limited_commit, is_vendored, partly_staged, partly_staged_advice, refuse_restage,
+        restage, staged_files_in, step_changeset, App, ChangesetResponse, StepMsg, StepResult,
+        StepStatus,
     };
     use crate::utils::test_git;
     use std::ffi::OsStr;
@@ -1795,6 +1825,40 @@ mod tests {
             advice(root)
         );
         assert!(advice(root).contains("Stage the whole file"));
+        Ok(())
+    }
+
+    /// Git cannot turn every edit into a patch: a binary file or an external
+    /// diff tool leaves nothing to apply.
+    #[test]
+    fn the_advice_during_a_merge_keeps_a_copy_of_the_file() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = repo_with(&["a.txt"])?;
+        let root = dir.path();
+        assert!(partly_staged_advice(root).contains("git stash push"));
+        std::fs::write(root.join(".git/SQUASH_MSG"), "squashed\n")?;
+        let squash = partly_staged_advice(root);
+        assert!(!squash.contains("git stash push"), "{squash}");
+        assert!(squash.contains("copy the file"), "{squash}");
+        assert!(!squash.contains("git diff"), "{squash}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_staged_file_replaced_by_a_directory_is_still_refused() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = repo_with(&["a.txt"])?;
+        let root = dir.path();
+        std::fs::write(root.join("a.txt"), "changed\n")?;
+        test_git::run(root, &["add", "--", "a.txt"])?;
+        std::fs::remove_file(root.join("a.txt"))?;
+        std::fs::create_dir(root.join("a.txt"))?;
+        std::fs::write(root.join("a.txt/inner"), "x\n")?;
+        assert!(refuse_restage(root, &staged_files_in(root, &[]), None).is_some());
         Ok(())
     }
 
