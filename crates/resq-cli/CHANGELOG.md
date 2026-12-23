@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.4](https://github.com/resq-software/crates/releases/tag/resq-cli-v0.5.4) - 2026-12-23
+
+### Fixed
+
+- *(audit)* Stop reporting an empty osv-scanner run as a vulnerability ([#295](https://github.com/resq-software/crates/pull/295))
+
+
 ## [0.5.3](https://github.com/resq-software/crates/releases/tag/resq-cli-v0.5.3) - 2026-12-23
 
 ### CI
