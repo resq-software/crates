@@ -685,7 +685,9 @@ fn get_git_files(root: &Path, staged: bool) -> Vec<PathBuf> {
             .unwrap_or_default()
             .into_iter()
             .map(|l| root.join(l))
-            .filter(|p| p.is_file())
+            // Not `is_file`: that follows a staged symlink to its target,
+            // which may be outside the repository. A link's content is a path.
+            .filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()))
             .collect();
     }
     let args = ["ls-files", "--cached", "--others", "--exclude-standard"];
@@ -1112,6 +1114,27 @@ mod tests {
             files.iter().any(|p| p.ends_with("new.txt")),
             "edited rename not scanned: {files:?}"
         );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn staged_scan_does_not_follow_a_staged_symlink() -> anyhow::Result<()> {
+        use crate::utils::test_git;
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let outside = tempfile::tempdir()?;
+        std::fs::write(outside.path().join("target.txt"), "outside\n")?;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        test_git::init(root)?;
+        std::fs::write(root.join("a.txt"), "a\n")?;
+        std::os::unix::fs::symlink(outside.path().join("target.txt"), root.join("link.txt"))?;
+        test_git::run(root, &["add", "--", "a.txt", "link.txt"])?;
+
+        let files = get_git_files(root, true);
+        assert_eq!(files, vec![root.join("a.txt")]);
         Ok(())
     }
 
