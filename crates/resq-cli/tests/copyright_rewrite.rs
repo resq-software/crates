@@ -471,3 +471,27 @@ fn a_credit_inside_the_licence_text_is_never_removed() {
     assert_eq!(after, content);
     assert!(stdout.contains("Refusing to rewrite"), "{stdout}");
 }
+
+#[test]
+fn a_licence_tag_after_a_blank_line_belongs_to_the_header() {
+    let content = "# Copyright 2026 ResQ Systems, Inc.\n\n# SPDX-License-Identifier: MIT\ny: 1\n";
+    let tmp = repo();
+    std::fs::write(tmp.path().join("a.yml"), content).expect("write fixture");
+    let out = copyright(tmp.path(), &["--check", "a.yml"]);
+    assert!(!out.status.success(), "an MIT file passed: {out:?}");
+    assert_eq!(rewrite("a.yml", content, &["--force"]).0, content);
+
+    let ours = content.replace("MIT", "Apache-2.0").replace(NEW, OLD);
+    let (after, _) = rewrite("a.yml", &ours, &[]);
+    assert_eq!(after, format!("{}\ny: 1\n", lines("#", NEW)));
+}
+
+#[test]
+fn an_altered_last_licence_line_is_not_left_behind() {
+    let (bsd, _) = rewrite("a.yml", "y: 1\n", &["-l", "bsd-3-clause", "-a", "ResQ"]);
+    let altered = bsd.replace("SUCH DAMAGE.", "SUCH DAMAGES.");
+    assert_ne!(altered, bsd);
+    let (after, stdout) = rewrite("a.yml", &altered, &["--relicense"]);
+    assert_eq!(after, altered);
+    assert!(stdout.contains("Refusing to rewrite"), "{stdout}");
+}

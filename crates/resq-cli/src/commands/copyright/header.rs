@@ -130,6 +130,11 @@ static NOTICE_RE: LazyLock<Regex> = LazyLock::new(|| {
         .expect("Static regex pattern is valid")
 });
 
+#[allow(clippy::expect_used)]
+static LICENCE_TAG_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^spdx-license-identifier:").expect("Static regex pattern is valid")
+});
+
 /// A licence name on a line of its own, as some headers have above the notice.
 #[allow(clippy::expect_used)]
 static TITLE_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -286,9 +291,10 @@ fn scan_block<'a>(content: &'a str, start: usize, block: &Block) -> Scan<'a> {
 
     // A second opener before the closer means the first comment was never
     // closed, and the closer belongs to the comment after it.
-    let next_open = line_starts(inner)
-        .skip(1)
-        .find(|&at| inner[at..].trim_start().starts_with(block.open));
+    let next_open = line_starts(inner).skip(1).find(|&at| {
+        let line = &inner[at..];
+        line[..line_len(line)].trim_start().starts_with(block.open)
+    });
     let Some(close) = close.filter(|_| next_open.is_none()) else {
         return Scan::Stop(Located::Unclear {
             reason: "its comment is not closed",
@@ -458,8 +464,8 @@ fn header_extent(lines: &[&str], own_end: usize) -> Result<Extent, &'static str>
         let licence_text = is_licence_text(line, above == Some(LineKind::LicenceText));
         let kind = if licence_text {
             LineKind::LicenceText
-        } else if i >= own_end {
-            // Only a licence text can go on in another comment.
+        } else if i >= own_end && !LICENCE_TAG_RE.is_match(line) {
+            // Only the licence can go on in another comment.
             break;
         } else if NOTICE_RE.is_match(line) {
             LineKind::Notice
@@ -480,6 +486,8 @@ fn header_extent(lines: &[&str], own_end: usize) -> Result<Extent, &'static str>
             let in_text = above == Some(LineKind::LicenceText) || gap_in_licence_text;
             if in_text && is_mostly_licence_text(line) {
                 gap_in_licence_text = true;
+                // Left behind unless more licence text follows.
+                unfinished = true;
             } else {
                 other_text = true;
             }
