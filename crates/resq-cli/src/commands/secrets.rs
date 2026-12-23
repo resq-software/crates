@@ -680,9 +680,14 @@ fn is_generated_hex(line: &str, rel_path: &str, matched: &str) -> bool {
 // ── Git File Collection ───────────────────────────────────────────────────────
 
 /// Run git in `root` and return its output. A failure is an error: an empty
-/// listing would read as a clean scan.
+/// listing would read as a clean scan. `git --literal-pathspecs commit` exports
+/// its setting to hooks, where `:/` would name a file instead of the whole tree.
 fn git_stdout(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let out = Command::new("git").args(args).current_dir(root).output()?;
+    let out = Command::new("git")
+        .env("GIT_LITERAL_PATHSPECS", "0")
+        .args(args)
+        .current_dir(root)
+        .output()?;
     anyhow::ensure!(
         out.status.success(),
         "git {} failed: {}",
@@ -697,14 +702,14 @@ fn git_stdout(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
 /// and the path no longer matches the file.
 fn get_git_files(root: &Path, staged: bool) -> Result<Vec<PathBuf>> {
     if staged {
-        let regular = staged_regular_files(root)?;
+        let not_files = staged_links_and_submodules(root)?;
         let names = crate::utils::staged_paths(root, crate::utils::STAGED_CONTENT)
             .ok_or_else(|| anyhow::anyhow!("git could not list the staged files"))?;
         return Ok(names
             .into_iter()
             // The index mode, not the worktree: a staged symlink's content is
             // a path, and a staged file may since have left the worktree.
-            .filter(|p| regular.contains(p))
+            .filter(|p| !not_files.contains(p))
             .map(|l| root.join(l))
             .collect());
     }
@@ -728,14 +733,15 @@ fn get_git_files(root: &Path, staged: bool) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
-/// Index paths whose mode is a regular file (`100644` or `100755`), so not a
-/// symlink (`120000`) or a submodule (`160000`).
-fn staged_regular_files(root: &Path) -> Result<std::collections::HashSet<String>> {
+/// Index paths whose mode is a symlink (`120000`) or a submodule (`160000`).
+/// These are named rather than the regular files, so that a path missing from
+/// this listing is scanned, not skipped.
+fn staged_links_and_submodules(root: &Path) -> Result<std::collections::HashSet<String>> {
     let index = git_stdout(root, &["ls-files", "-s", "-z", "--full-name", "--", ":/"])?;
     Ok(String::from_utf8_lossy(&index)
         .split('\0')
         .filter_map(|entry| entry.split_once('\t'))
-        .filter(|(meta, _)| meta.starts_with("100"))
+        .filter(|(meta, _)| meta.starts_with("120") || meta.starts_with("160"))
         .map(|(_, path)| path.to_string())
         .collect())
 }
