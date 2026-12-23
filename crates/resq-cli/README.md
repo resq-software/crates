@@ -108,12 +108,14 @@ The following workspace aliases are defined in `.cargo/config.toml`:
 
 Adds or checks copyright/license headers across all source files in the repository. Supports multiple comment styles (C-style block, XML/HTML, hash-line, double-dash, Elisp, AsciiDoc). Shebangs (`#!/...`) are always preserved at line 0.
 
+Rewriting a header replaces only the header itself: other comments around it are kept. A header is reported and left as it is when it carries another licence (see `--relicense`), names more than one copyright holder, or cannot be told apart from the text around it.
+
 #### Arguments
 
 | Flag / Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `-l, --license <LICENSE>` | `String` | `apache-2.0` | License type: `apache-2.0`, `mit`, `gpl-3.0`, `bsd-3-clause` |
-| `-a, --author <AUTHOR>` | `String` | `ResQ` | Copyright holder name |
+| `-a, --author <AUTHOR>` | `String` | `ResQ Systems, Inc.` | Copyright holder name |
 | `-y, --year <YEAR>` | `String` | current year | Copyright year |
 | `--force` | `bool` | `false` | Overwrite existing headers |
 | `--dry-run` | `bool` | `false` | Preview changes without writing files |
