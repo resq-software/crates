@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.5](https://github.com/resq-software/crates/releases/tag/resq-cli-v0.5.5) - 2026-12-23
+
+### Fixed
+
+- *(resq-cli)* Change only the header's own lines in a copyright rewrite ([#304](https://github.com/resq-software/crates/pull/304))
+- *(hooks)* Run the local override on every commit path, stop reporting versioning as run ([#299](https://github.com/resq-software/crates/pull/299))
+
+
 ## [0.5.4](https://github.com/resq-software/crates/releases/tag/resq-cli-v0.5.4) - 2026-12-23
 
 ### Fixed
