@@ -17,7 +17,21 @@ name: release
 on:
   push:
     tags:
+      # All five binary crates, matching the guard's allowlist below and the
+      # crates carrying `git_release_enable = false` in release-plz.toml.
+      #
+      # Only resq-cli was listed while release-plz pushed tags with
+      # GITHUB_TOKEN, because that token cannot trigger a workflow at all --
+      # every crate reached this file through an explicit dispatch instead.
+      # The App token does trigger it, so the dispatch is gone and this list
+      # is now the only path. A crate missing here gets a tag and a crates.io
+      # publish and no GitHub release from anyone, since release-plz is told
+      # not to make one.
       - 'resq-cli-v*'
+      - 'resq-bin-v*'
+      - 'resq-clean-v*'
+      - 'resq-flame-v*'
+      - 'resq-perf-v*'
   workflow_dispatch:
     inputs:
       tag:
