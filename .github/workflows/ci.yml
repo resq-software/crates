@@ -1,4 +1,4 @@
-# Copyright 2026 ResQ Software
+# Copyright 2026 ResQ Systems, Inc.
 # SPDX-License-Identifier: Apache-2.0
 #
 # Thin CI wrapper. Dispatches to the org-wide reusable rust-ci workflow
@@ -113,22 +113,32 @@ jobs:
     secrets:
       PRIVATE_NAME_GUARD_TOKEN: ${{ secrets.PRIVATE_NAME_GUARD_TOKEN }}
 
+  # Template/standards conformance -- LICENSE, README shape and content, and
+  # leftover template tokens. Warn-only until this repo is proven clean; the
+  # org ruleset watches `required` below, so this job only becomes a merge
+  # gate once `strict: true` is passed.
+  repo-standards:
+    name: Repo standards
+    uses: resq-software/.github/.github/workflows/repo-standards.yml@df80d139e942121d69697d02d3c0f59604842054  # main
+
   required:
     name: required
     runs-on: ubuntu-latest
-    needs: [rust, no-std, private-name-guard, private-name-guard-dependabot]
+    needs: [rust, no-std, private-name-guard, private-name-guard-dependabot, repo-standards]
     if: always()
     steps:
       - name: Aggregate
         env:
           RUST_RESULT: ${{ needs.rust.result }}
           NO_STD_RESULT: ${{ needs.no-std.result }}
+          REPO_STANDARDS_RESULT: ${{ needs.repo-standards.result }}
           GUARD: ${{ needs.private-name-guard.result }}
           GUARD_DEPENDABOT: ${{ needs.private-name-guard-dependabot.result }}
         run: |
           set -eu
           fail=0
-          for pair in "rust=$RUST_RESULT" "no-std=$NO_STD_RESULT"; do
+          for pair in "rust=$RUST_RESULT" "no-std=$NO_STD_RESULT" \
+                      "repo-standards=$REPO_STANDARDS_RESULT"; do
             name="${pair%%=*}"
             res="${pair#*=}"
             case "$res" in

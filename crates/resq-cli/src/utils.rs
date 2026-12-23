@@ -57,11 +57,12 @@ pub(crate) const STAGED_CONTENT: &[&str] = &["--diff-filter=ACMRT"];
 /// Staged paths relative to the repository root, or `None` when git fails.
 ///
 /// `-z` keeps a non-ASCII name as it is; without it git quotes the name and
-/// the path no longer matches the file. `filter` holds the `--diff-filter`
+/// the path no longer matches the file. `--no-relative` because the
+/// `diff.relative` setting would drop files outside `dir`. `filter` holds the `--diff-filter`
 /// and rename-detection flags.
 pub(crate) fn staged_paths(dir: &Path, filter: &[&str]) -> Option<Vec<String>> {
     let output = Command::new("git")
-        .args(["diff", "--cached", "--name-only", "-z"])
+        .args(["diff", "--cached", "--no-relative", "--name-only", "-z"])
         .args(filter)
         .current_dir(dir)
         .output()
@@ -111,6 +112,25 @@ mod tests {
             !without_renames.iter().any(|p| p == "new.txt"),
             "the rename was not detected, so this test proves nothing"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn staged_paths_ignore_the_diff_relative_setting() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = tempdir()?;
+        let root = dir.path();
+        test_git::init(root)?;
+        test_git::run(root, &["config", "diff.relative", "true"])?;
+        fs::create_dir(root.join("sub"))?;
+        fs::write(root.join("top.txt"), "x\n")?;
+        fs::write(root.join("sub/a.txt"), "x\n")?;
+        test_git::run(root, &["add", "-A"])?;
+
+        let seen = staged_paths(&root.join("sub"), STAGED_CONTENT).unwrap_or_default();
+        assert_eq!(seen, ["sub/a.txt", "top.txt"]);
         Ok(())
     }
 
