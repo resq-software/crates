@@ -496,17 +496,31 @@ fn staged_files(exts: &[&str]) -> Vec<String> {
 ///
 /// A staged symlink is left out: its content is a path, and the copyright
 /// and format steps would write through it to a file that may lie outside
-/// the repository.
+/// the repository. A submodule is left out because a step that re-adds it
+/// would change the commit it points to, and a file that sparse checkout keeps
+/// off the disk because there is nothing to rewrite.
 fn staged_files_in(root: &Path, exts: &[&str]) -> Vec<String> {
     crate::utils::staged_paths(root, crate::utils::STAGED_CONTENT)
         .unwrap_or_default()
         .into_iter()
         .filter(|f| exts.is_empty() || exts.iter().any(|ext| f.ends_with(ext)))
         .filter(|f| !is_vendored(f))
-        .filter(|f| {
-            !std::fs::symlink_metadata(root.join(f)).is_ok_and(|m| m.file_type().is_symlink())
+        .filter(|f| match std::fs::symlink_metadata(root.join(f)) {
+            Ok(meta) => meta.is_file(),
+            Err(_) => !is_skip_worktree(root, f),
         })
         .collect()
+}
+
+/// Whether the index marks `file` skip-worktree, as sparse checkout does.
+fn is_skip_worktree(root: &Path, file: &str) -> bool {
+    Command::new("git")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .args(["ls-files", "-v", "-z", "--", file])
+        .current_dir(root)
+        .output()
+        // Lower case when the entry is assume-unchanged as well.
+        .is_ok_and(|out| out.status.success() && matches!(out.stdout.first(), Some(b'S' | b's')))
 }
 
 /// Whether a repo-relative path lies under a `vendor` directory.
@@ -544,14 +558,16 @@ fn is_path_limited_commit(index_file: Option<&OsStr>) -> bool {
 }
 
 /// The paths in `files` that also have unstaged changes, or `None` when git
-/// cannot tell.
+/// cannot tell. Edits inside a submodule do not count: neither `git add` nor
+/// `git stash` in this repository would clear them.
 fn partly_staged(root: &Path, files: &[String]) -> Option<Vec<String>> {
     if files.is_empty() {
         return Some(vec![]);
     }
     let output = Command::new("git")
         .env("GIT_LITERAL_PATHSPECS", "1")
-        .args(["diff", "--name-only", "-z", "--"])
+        .args(["diff", "--no-relative", "--ignore-submodules=dirty"])
+        .args(["--name-only", "-z", "--"])
         .args(files)
         .current_dir(root)
         .output()
@@ -648,15 +664,34 @@ fn refuse_restage(root: &Path, files: &[String], index_file: Option<&OsStr>) -> 
         .iter()
         .map(|f| format!("partly staged: {f}"))
         .collect();
-    sub_lines.push(
-        "Stage the whole file, or set the rest aside (git stash push --keep-index), then commit again."
-            .to_string(),
-    );
+    sub_lines.push(partly_staged_advice(root).to_string());
     Some(StepResult {
         status: StepStatus::Fail,
         detail: Some(format!("{} partly staged file(s)", partly.len())),
         sub_lines,
     })
+}
+
+/// How to get past a partly staged file. `git stash` resets the repository
+/// state, so during a merge, cherry-pick or revert it would drop that operation
+/// and the next commit would be an ordinary one.
+fn partly_staged_advice(root: &Path) -> &'static str {
+    let in_progress = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"]
+        .iter()
+        .any(|head| {
+            Command::new("git")
+                .args(["rev-parse", "--verify", "--quiet", head])
+                .current_dir(root)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        });
+    if in_progress {
+        "Stage the whole file, or save the rest (git diff > rest.patch) and git restore the file, then commit again. Do not stash: it drops the merge, cherry-pick or revert in progress."
+    } else {
+        "Stage the whole file, or set the rest aside (git stash push --keep-index; popping it can conflict), then commit again."
+    }
 }
 
 /// What plain mode prints under a failed step: its reason and detail lines,
@@ -1708,6 +1743,125 @@ mod tests {
         restage(root, &star);
         let staged = crate::utils::staged_paths(root, &[]).unwrap_or_default();
         assert_eq!(staged, star, "restage widened the commit");
+        Ok(())
+    }
+
+    /// A repository with one commit holding `names`, each with the same body.
+    fn repo_with(names: &[&str]) -> anyhow::Result<tempfile::TempDir> {
+        let dir = tempfile::tempdir()?;
+        test_git::init(dir.path())?;
+        for name in names {
+            let path = dir.path().join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, test_git::body())?;
+        }
+        test_git::run(dir.path(), &["add", "-A"])?;
+        test_git::run(dir.path(), &["commit", "-q", "-m", "seed"])?;
+        Ok(dir)
+    }
+
+    #[test]
+    fn stash_is_not_suggested_while_a_merge_is_in_progress() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = repo_with(&["a.txt", "b.txt"])?;
+        let root = dir.path();
+        let advice = |root: &Path| {
+            refuse_restage(root, &["a.txt".to_string()], None)
+                .and_then(|refused| refused.sub_lines.last().cloned())
+                .unwrap_or_default()
+        };
+        test_git::run(root, &["checkout", "-q", "-b", "side"])?;
+        std::fs::write(root.join("b.txt"), "side\n")?;
+        test_git::run(root, &["commit", "-q", "-a", "-m", "side"])?;
+        test_git::run(root, &["checkout", "-q", "-"])?;
+
+        std::fs::write(root.join("a.txt"), "staged\n")?;
+        test_git::run(root, &["add", "--", "a.txt"])?;
+        std::fs::write(root.join("a.txt"), "staged\nunstaged\n")?;
+        assert!(advice(root).contains("git stash push"), "{}", advice(root));
+
+        test_git::run(root, &["reset", "-q", "--hard"])?;
+        test_git::run(root, &["merge", "-q", "--no-ff", "--no-commit", "side"])?;
+        std::fs::write(root.join("a.txt"), "staged\n")?;
+        test_git::run(root, &["add", "--", "a.txt"])?;
+        std::fs::write(root.join("a.txt"), "staged\nunstaged\n")?;
+        assert!(
+            !advice(root).contains("git stash push"),
+            "stashing would drop the merge: {}",
+            advice(root)
+        );
+        assert!(advice(root).contains("Stage the whole file"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_submodule_with_local_edits_does_not_block_the_commit() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let inner = repo_with(&["lib.txt"])?;
+        let outer = repo_with(&["a.txt"])?;
+        let root = outer.path();
+        let url = inner.path().to_string_lossy().into_owned();
+        test_git::run(
+            root,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "--quiet",
+                "add",
+                &url,
+                "sub",
+            ],
+        )?;
+        std::fs::write(root.join("sub/lib.txt"), "edited\n")?;
+
+        let staged = staged_files_in(root, &[]);
+        assert!(!staged.iter().any(|f| f == "sub"), "{staged:?}");
+        assert!(refuse_restage(root, &staged, None).is_none());
+        assert_eq!(partly_staged(root, &["sub".to_string()]), Some(vec![]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_left_out_by_sparse_checkout_is_not_rewritten_or_refused() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = repo_with(&["in.txt", "out.txt"])?;
+        let root = dir.path();
+        test_git::run(root, &["rm", "-q", "--cached", "--", "out.txt"])?;
+        test_git::run(root, &["commit", "-q", "-m", "drop"])?;
+        std::fs::write(root.join("in.txt"), "changed\n")?;
+        test_git::run(root, &["add", "--", "in.txt", "out.txt"])?;
+        test_git::run(root, &["update-index", "--skip-worktree", "--", "out.txt"])?;
+        // Still on disk: a rewrite would not reach the commit, so it is kept
+        // in the list and refused.
+        assert!(refuse_restage(root, &staged_files_in(root, &[]), None).is_some());
+
+        std::fs::remove_file(root.join("out.txt"))?;
+        let staged = staged_files_in(root, &[]);
+        assert_eq!(staged, ["in.txt"]);
+        assert!(refuse_restage(root, &staged, None).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_staged_file_deleted_from_disk_is_still_refused() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = repo_with(&["a.txt"])?;
+        let root = dir.path();
+        std::fs::write(root.join("a.txt"), "changed\n")?;
+        test_git::run(root, &["add", "--", "a.txt"])?;
+        std::fs::remove_file(root.join("a.txt"))?;
+        assert!(refuse_restage(root, &staged_files_in(root, &[]), None).is_some());
         Ok(())
     }
 
