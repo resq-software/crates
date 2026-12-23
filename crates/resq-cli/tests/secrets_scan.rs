@@ -49,6 +49,10 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 fn scan(root: &Path, extra: &[&str]) -> Output {
+    scan_with_env(root, extra, &[])
+}
+
+fn scan_with_env(root: &Path, extra: &[&str], env: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(RESQ_BIN);
     for var in HOOK_VARS {
         cmd.env_remove(var);
@@ -56,6 +60,7 @@ fn scan(root: &Path, extra: &[&str]) -> Output {
     cmd.args(["scan", "secrets", "--no-color", "--root"])
         .arg(root)
         .args(extra)
+        .envs(env.iter().copied())
         .current_dir(root)
         .output()
         .expect("run resq")
@@ -122,6 +127,50 @@ fn a_staged_secret_is_found_from_a_subdirectory_whatever_diff_relative_says() {
             "staged secret missed with diff.relative={relative}"
         );
     }
+}
+
+/// `git --literal-pathspecs commit` exports the variable to its hooks. The
+/// index listing then came back empty and every staged file was skipped.
+#[test]
+fn a_staged_secret_is_found_with_literal_pathspecs() {
+    let dir = repo();
+    let root = dir.path();
+    std::fs::write(root.join("a.txt"), format!("{}\n", fake_token())).expect("write");
+    git(root, &["add", "-A"]);
+    for value in ["0", "1"] {
+        let out = scan_with_env(root, &["--staged"], &[("GIT_LITERAL_PATHSPECS", value)]);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "GIT_LITERAL_PATHSPECS={value}: {out:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn staged_symlinks_and_submodules_do_not_fail_a_clean_scan() {
+    let inner = repo();
+    commit_file(inner.path(), "lib.txt", "clean\n", "seed");
+    let dir = repo();
+    let root = dir.path();
+    std::os::unix::fs::symlink("missing-target", root.join("link")).expect("symlink");
+    let url = inner.path().to_str().expect("utf-8 path");
+    git(
+        root,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "--quiet",
+            "add",
+            url,
+            "sub",
+        ],
+    );
+    git(root, &["add", "-A"]);
+    let out = scan(root, &["--staged"]);
+    assert!(!failed(&out), "{out:?}");
 }
 
 #[test]
