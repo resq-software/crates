@@ -31,6 +31,7 @@ use ratatui::{
     Frame,
 };
 use resq_tui::{self as tui, Theme};
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -482,24 +483,59 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
 
 // ── Logic Helpers ────────────────────────────────────────────────────────────
 
-/// Staged additions, copies and modifications, optionally narrowed by extension.
+/// Staged additions, copies, modifications, renames and type changes, optionally
+/// narrowed by extension.
 ///
 /// An empty `exts` means every staged file, for a step that decides per file what
 /// it can handle rather than being told in advance.
 fn staged_files(exts: &[&str]) -> Vec<String> {
-    let output = Command::new("git")
-        .args(["diff", "--cached", "--name-only", "--diff-filter=ACM"])
-        .output();
-    let Ok(output) = output else { return vec![] };
-    if !output.status.success() {
-        return vec![];
-    }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
+    staged_files_in(Path::new("."), exts)
+}
+
+/// [`staged_files`] for the repository at `root`.
+///
+/// A staged symlink is left out: its content is a path, and the copyright
+/// and format steps would write through it to a file that may lie outside
+/// the repository. A submodule is left out because a step that re-adds it
+/// would change the commit it points to, and a file that sparse checkout keeps
+/// off the disk because there is nothing to rewrite.
+fn staged_files_in(root: &Path, exts: &[&str]) -> Vec<String> {
+    crate::utils::staged_paths(root, crate::utils::STAGED_CONTENT)
+        .unwrap_or_default()
+        .into_iter()
         .filter(|f| exts.is_empty() || exts.iter().any(|ext| f.ends_with(ext)))
         .filter(|f| !is_vendored(f))
-        .map(String::from)
+        .filter(|f| match std::fs::symlink_metadata(root.join(f)) {
+            Ok(meta) if meta.is_dir() => !is_submodule(root, f),
+            Ok(meta) => meta.is_file(),
+            Err(_) => !is_skip_worktree(root, f),
+        })
         .collect()
+}
+
+/// What `git ls-files <flag>` prints for the index entry of `file`, or nothing
+/// when git fails.
+fn index_entry(root: &Path, flag: &str, file: &str) -> Vec<u8> {
+    Command::new("git")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .args(["ls-files", flag, "-z", "--", file])
+        .current_dir(root)
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map_or_else(Vec::new, |out| out.stdout)
+}
+
+/// Whether the index marks `file` skip-worktree, as sparse checkout does. The
+/// tag is lower case when the entry is assume-unchanged as well.
+fn is_skip_worktree(root: &Path, file: &str) -> bool {
+    matches!(index_entry(root, "-v", file).first(), Some(b'S' | b's'))
+}
+
+/// Whether the index holds `file` as a submodule. A directory on disk does not
+/// tell: it may have replaced a staged file.
+fn is_submodule(root: &Path, file: &str) -> bool {
+    index_entry(root, "-s", file).starts_with(b"160000 ")
 }
 
 /// Whether a repo-relative path lies under a `vendor` directory.
@@ -511,17 +547,194 @@ fn is_vendored(path: &str) -> bool {
     path.split('/').any(|component| component == "vendor")
 }
 
-fn restage(files: &[String]) {
+fn restage(root: &Path, files: &[String]) {
     if !files.is_empty() {
         // `--` because a path is not an option. Without it `git add` reads a file
         // named `-A` as the flag of that name and stages the entire worktree,
-        // which is the failure this step exists to prevent.
+        // which is the failure this step exists to prevent. Literal pathspecs
+        // for the same reason: a file named `a*.rs` must not stage `ab.rs`.
         let _ = Command::new("git")
+            .env("GIT_LITERAL_PATHSPECS", "1")
             .arg("add")
             .arg("--")
             .args(files)
+            .current_dir(root)
             .status();
     }
+}
+
+/// Whether the hook runs on git's temporary index for a path-limited commit
+/// (`git commit -- <path>` or `-o`). Git names that index `next-index-<pid>.lock`;
+/// a plain, `-a` or `-i` commit uses the real index or its lock.
+fn is_path_limited_commit(index_file: Option<&OsStr>) -> bool {
+    index_file
+        .and_then(|file| Path::new(file).file_name())
+        .is_some_and(|name| name.to_string_lossy().starts_with("next-index"))
+}
+
+/// The paths in `files` that also have unstaged changes, or `None` when git
+/// cannot tell. Edits inside a submodule do not count: neither `git add` nor
+/// `git stash` in this repository would clear them.
+fn partly_staged(root: &Path, files: &[String]) -> Option<Vec<String>> {
+    if files.is_empty() {
+        return Some(vec![]);
+    }
+    let output = Command::new("git")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .args(["diff", "--no-relative", "--ignore-submodules=dirty"])
+        .args(["--name-only", "-z", "--"])
+        .args(files)
+        .current_dir(root)
+        .output()
+        .ok()?;
+    output.status.success().then(|| {
+        String::from_utf8_lossy(&output.stdout)
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(String::from)
+            .collect()
+    })
+}
+
+/// The paths in `files` that git does not compare with the working tree
+/// (assume-unchanged or skip-worktree), or `None` when git cannot tell.
+/// `git diff` and `git add` both pass over such a file, so a rewrite would
+/// land in the working tree while the commit keeps the old copy.
+fn not_compared(root: &Path, files: &[String]) -> Option<Vec<String>> {
+    let output = Command::new("git")
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .args(["ls-files", "-v", "-z", "--"])
+        .args(files)
+        .current_dir(root)
+        .output()
+        .ok()?;
+    output.status.success().then(|| {
+        String::from_utf8_lossy(&output.stdout)
+            .split('\0')
+            .filter_map(|entry| entry.split_once(' '))
+            // `ls-files -v` tags an assume-unchanged entry in lower case and a
+            // skip-worktree entry `S`.
+            .filter(|(tag, _)| tag.chars().all(|c| c.is_ascii_lowercase()) || *tag == "S")
+            .map(|(_, path)| path.to_string())
+            .collect()
+    })
+}
+
+/// A write step re-adds whole files after rewriting them. On a partly staged
+/// file that sweeps the unstaged changes into the commit. On a path-limited
+/// commit it updates only git's temporary index, so the real index keeps the
+/// unformatted copy. Either way the step refuses before it writes anything.
+fn refuse_restage(root: &Path, files: &[String], index_file: Option<&OsStr>) -> Option<StepResult> {
+    if files.is_empty() {
+        return None;
+    }
+    if is_path_limited_commit(index_file) {
+        return Some(StepResult {
+            status: StepStatus::Fail,
+            detail: Some("path-limited commit".into()),
+            sub_lines: vec![
+                "git add the files, check that git diff --cached holds only what this commit should, then run git commit without paths."
+                    .into(),
+            ],
+        });
+    }
+    match not_compared(root, files) {
+        Some(hidden) if hidden.is_empty() => {}
+        Some(hidden) => {
+            let mut sub_lines: Vec<String> = hidden
+                .iter()
+                .map(|f| format!("not compared: {f}"))
+                .collect();
+            sub_lines.push(
+                "Clear the flag (git update-index --no-assume-unchanged / --no-skip-worktree), then commit again."
+                    .to_string(),
+            );
+            return Some(StepResult {
+                status: StepStatus::Fail,
+                detail: Some(format!("{} file(s) git does not compare", hidden.len())),
+                sub_lines,
+            });
+        }
+        None => {
+            return Some(StepResult {
+                status: StepStatus::Fail,
+                detail: Some("could not check the index flags of staged files".into()),
+                sub_lines: vec![],
+            })
+        }
+    }
+    let partly = match partly_staged(root, files) {
+        Some(partly) if partly.is_empty() => return None,
+        Some(partly) => partly,
+        None => {
+            return Some(StepResult {
+                status: StepStatus::Fail,
+                detail: Some("could not check for partly staged files".into()),
+                sub_lines: vec![],
+            })
+        }
+    };
+    // The advice goes last: the dashboard shows only the last three lines.
+    let mut sub_lines: Vec<String> = partly
+        .iter()
+        .map(|f| format!("partly staged: {f}"))
+        .collect();
+    sub_lines.push(partly_staged_advice(root).to_string());
+    Some(StepResult {
+        status: StepStatus::Fail,
+        detail: Some(format!("{} partly staged file(s)", partly.len())),
+        sub_lines,
+    })
+}
+
+/// How to get past a partly staged file. `git stash` resets the repository
+/// state, so during a merge, cherry-pick or revert it would drop that operation
+/// and the next commit would be an ordinary one. The advice there is to copy the
+/// file, not to save a patch: git writes no usable patch for a binary file or
+/// through an external diff tool.
+fn partly_staged_advice(root: &Path) -> &'static str {
+    let in_progress = [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "SQUASH_MSG",
+    ]
+    .iter()
+    .any(|name| git_state_exists(root, name));
+    if in_progress {
+        "Stage the whole file, or copy the file elsewhere, git restore it, commit, and copy it back. Do not stash: it drops the merge, cherry-pick or revert in progress."
+    } else {
+        "Stage the whole file, or set the rest aside (git stash push --keep-index; popping it can conflict), then commit again."
+    }
+}
+
+/// Whether git's own directory holds the state file `name`. Git resolves the
+/// path because a linked worktree keeps its own copy.
+fn git_state_exists(root: &Path, name: &str) -> bool {
+    Command::new("git")
+        .args(["rev-parse", "--git-path", name])
+        .current_dir(root)
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .is_some_and(|out| {
+            let path = String::from_utf8_lossy(&out.stdout);
+            root.join(path.trim_end_matches('\n')).exists()
+        })
+}
+
+/// What plain mode prints under a failed step: its reason and detail lines,
+/// as the dashboard shows them. Without them a refusal reads only
+/// "❌ Copyright", with nothing to act on.
+fn failure_lines(res: &StepResult) -> Vec<String> {
+    if res.status != StepStatus::Fail {
+        return vec![];
+    }
+    res.detail
+        .iter()
+        .map(|detail| format!("       {detail}"))
+        .chain(res.sub_lines.iter().map(|sub| format!("       └─ {sub}")))
+        .collect()
 }
 
 #[allow(dead_code)]
@@ -626,6 +839,11 @@ fn step_copyright(root: &Path) -> StepResult {
             sub_lines: vec![],
         };
     }
+    if let Some(refused) =
+        refuse_restage(root, &files, std::env::var_os("GIT_INDEX_FILE").as_deref())
+    {
+        return refused;
+    }
     let exe = self_exe();
     let written = Command::new(&exe)
         .arg("copyright")
@@ -641,7 +859,7 @@ fn step_copyright(root: &Path) -> StepResult {
             sub_lines: vec![],
         };
     };
-    restage(&files);
+    restage(root, &files);
     let checked = Command::new(&exe)
         .args(["copyright", "--check", "--"])
         .args(&files)
@@ -703,19 +921,19 @@ fn copyright_failure(root: &Path, written: &str, checked: &str) -> StepResult {
 }
 
 fn step_large_files(max_size: u64) -> StepResult {
-    let output = Command::new("git")
-        .args(["diff", "--cached", "--name-only", "--diff-filter=ACM"])
-        .output();
-    let Ok(output) = output else {
+    // `-M100%` keeps only exact moves as renames, which the filter leaves out:
+    // a file that was only moved is not newly flagged, but one moved and
+    // edited shows as an addition and is checked.
+    let Some(files) = crate::utils::staged_paths(Path::new("."), &["-M100%", "--diff-filter=ACMT"])
+    else {
         return StepResult {
             status: StepStatus::Skip,
             detail: None,
             sub_lines: vec![],
         };
     };
-    let files = String::from_utf8_lossy(&output.stdout);
     let mut large = Vec::new();
-    for f in files.lines() {
+    for f in &files {
         if let Ok(m) = std::fs::metadata(f) {
             if m.len() > max_size {
                 large.push(format!("{f} ({:.1} MiB)", m.len() as f64 / 1048576.0));
@@ -868,12 +1086,17 @@ where
             sub_lines: vec![],
         };
     }
+    if let Some(refused) =
+        refuse_restage(root, &files, std::env::var_os("GIT_INDEX_FILE").as_deref())
+    {
+        return refused;
+    }
     match formatter(root, &files, false) {
         Ok(
             crate::commands::format::FormatOutcome::Clean
             | crate::commands::format::FormatOutcome::Formatted,
         ) => {
-            restage(&files);
+            restage(root, &files);
             StepResult {
                 status: StepStatus::Pass,
                 detail: None,
@@ -1286,6 +1509,9 @@ fn run_plain(
             eprint!("  {}...", $name);
             let res = $fn;
             eprintln!("\r  {} {}", res.status.icon(), $name);
+            for line in failure_lines(&res) {
+                eprintln!("{line}");
+            }
             if res.status == StepStatus::Fail {
                 fail = true;
             }
@@ -1316,9 +1542,13 @@ fn run_plain(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_step_list, changeset_outcome, copyright_failure, is_vendored, step_changeset, App,
-        ChangesetResponse, StepMsg, StepStatus,
+        build_step_list, changeset_outcome, copyright_failure, failure_lines,
+        is_path_limited_commit, is_vendored, partly_staged, partly_staged_advice, refuse_restage,
+        restage, staged_files_in, step_changeset, App, ChangesetResponse, StepMsg, StepResult,
+        StepStatus,
     };
+    use crate::utils::test_git;
+    use std::ffi::OsStr;
     use std::path::Path;
     use std::process::Command;
     use std::time::Duration;
@@ -1444,6 +1674,336 @@ mod tests {
     fn changeset_step_is_skipped_when_no_bump_is_wanted() {
         let res = step_changeset(Path::new("."), &ChangesetResponse::None, "");
         assert_eq!(res.status, StepStatus::Skip);
+    }
+
+    #[test]
+    fn a_partly_staged_file_is_refused_before_any_write() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        test_git::init(root)?;
+        for name in ["partly.txt", "whole.txt"] {
+            std::fs::write(root.join(name), "staged\n")?;
+        }
+        test_git::run(root, &["add", "--", "partly.txt", "whole.txt"])?;
+        std::fs::write(root.join("partly.txt"), "staged\nnot staged\n")?;
+        let staged = vec!["partly.txt".to_string(), "whole.txt".to_string()];
+
+        assert_eq!(
+            partly_staged(root, &staged),
+            Some(vec!["partly.txt".to_string()])
+        );
+        let Some(refused) = refuse_restage(root, &staged, None) else {
+            anyhow::bail!("a partly staged file was not refused");
+        };
+        assert!(matches!(refused.status, StepStatus::Fail));
+        assert!(refused
+            .sub_lines
+            .iter()
+            .any(|l| l == "partly staged: partly.txt"));
+        // The dashboard shows the last three lines, so the advice goes last.
+        assert!(refused
+            .sub_lines
+            .last()
+            .is_some_and(|l| l.contains("git stash push --keep-index")));
+        assert!(refuse_restage(root, &["whole.txt".to_string()], None).is_none());
+        assert!(refuse_restage(root, &[], None).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_path_limited_commit_is_refused_before_any_write() {
+        let partial = OsStr::new("/repo/.git/next-index-4242.lock");
+        let Some(refused) = refuse_restage(Path::new("."), &["a.rs".to_string()], Some(partial))
+        else {
+            panic!("a path-limited commit was not refused");
+        };
+        assert!(matches!(refused.status, StepStatus::Fail));
+        assert_eq!(refused.detail.as_deref(), Some("path-limited commit"));
+        // Committing without paths takes the whole index, so the advice must
+        // have the user check what else is staged first.
+        assert!(refused
+            .sub_lines
+            .iter()
+            .any(|l| l.contains("git diff --cached")));
+        assert!(refuse_restage(Path::new("."), &[], Some(partial)).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_symlink_is_never_a_rewrite_target() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let outside = tempfile::tempdir()?;
+        std::fs::write(outside.path().join("target.txt"), "outside\n")?;
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        test_git::init(root)?;
+        std::fs::write(root.join("a.txt"), "a\n")?;
+        std::os::unix::fs::symlink(outside.path().join("target.txt"), root.join("link.txt"))?;
+        test_git::run(root, &["add", "--", "a.txt", "link.txt"])?;
+
+        let files = staged_files_in(root, &[]);
+        assert_eq!(files, vec!["a.txt".to_string()]);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pathspec_characters_in_a_name_are_taken_literally() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        test_git::init(root)?;
+        std::fs::write(root.join("ab.txt"), "committed\n")?;
+        test_git::run(root, &["add", "--", "ab.txt"])?;
+        test_git::run(root, &["commit", "-q", "-m", "seed"])?;
+        std::fs::write(root.join("ab.txt"), "committed\nnot staged\n")?;
+        std::fs::write(root.join("a*.txt"), "staged\n")?;
+        test_git::run(root, &["add", "--", ":(literal)a*.txt"])?;
+        std::fs::write(root.join("ac.txt"), "untracked\n")?;
+        let star = vec!["a*.txt".to_string()];
+
+        assert_eq!(partly_staged(root, &star), Some(vec![]));
+        restage(root, &star);
+        let staged = crate::utils::staged_paths(root, &[]).unwrap_or_default();
+        assert_eq!(staged, star, "restage widened the commit");
+        Ok(())
+    }
+
+    /// A repository with one commit holding `names`, each with the same body.
+    fn repo_with(names: &[&str]) -> anyhow::Result<tempfile::TempDir> {
+        let dir = tempfile::tempdir()?;
+        test_git::init(dir.path())?;
+        for name in names {
+            let path = dir.path().join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, test_git::body())?;
+        }
+        test_git::run(dir.path(), &["add", "-A"])?;
+        test_git::run(dir.path(), &["commit", "-q", "-m", "seed"])?;
+        Ok(dir)
+    }
+
+    #[test]
+    fn stash_is_not_suggested_while_a_merge_is_in_progress() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = repo_with(&["a.txt", "b.txt"])?;
+        let root = dir.path();
+        let advice = |root: &Path| {
+            refuse_restage(root, &["a.txt".to_string()], None)
+                .and_then(|refused| refused.sub_lines.last().cloned())
+                .unwrap_or_default()
+        };
+        test_git::run(root, &["checkout", "-q", "-b", "side"])?;
+        std::fs::write(root.join("b.txt"), "side\n")?;
+        test_git::run(root, &["commit", "-q", "-a", "-m", "side"])?;
+        test_git::run(root, &["checkout", "-q", "-"])?;
+
+        std::fs::write(root.join("a.txt"), "staged\n")?;
+        test_git::run(root, &["add", "--", "a.txt"])?;
+        std::fs::write(root.join("a.txt"), "staged\nunstaged\n")?;
+        assert!(advice(root).contains("git stash push"), "{}", advice(root));
+
+        test_git::run(root, &["reset", "-q", "--hard"])?;
+        test_git::run(root, &["merge", "-q", "--no-ff", "--no-commit", "side"])?;
+        std::fs::write(root.join("a.txt"), "staged\n")?;
+        test_git::run(root, &["add", "--", "a.txt"])?;
+        std::fs::write(root.join("a.txt"), "staged\nunstaged\n")?;
+        assert!(
+            !advice(root).contains("git stash push"),
+            "stashing would drop the merge: {}",
+            advice(root)
+        );
+        assert!(advice(root).contains("Stage the whole file"));
+        Ok(())
+    }
+
+    /// Git cannot turn every edit into a patch: a binary file or an external
+    /// diff tool leaves nothing to apply.
+    #[test]
+    fn the_advice_during_a_merge_keeps_a_copy_of_the_file() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = repo_with(&["a.txt"])?;
+        let root = dir.path();
+        assert!(partly_staged_advice(root).contains("git stash push"));
+        std::fs::write(root.join(".git/SQUASH_MSG"), "squashed\n")?;
+        let squash = partly_staged_advice(root);
+        assert!(!squash.contains("git stash push"), "{squash}");
+        assert!(squash.contains("copy the file"), "{squash}");
+        assert!(!squash.contains("git diff"), "{squash}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_staged_file_replaced_by_a_directory_is_still_refused() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = repo_with(&["a.txt"])?;
+        let root = dir.path();
+        std::fs::write(root.join("a.txt"), "changed\n")?;
+        test_git::run(root, &["add", "--", "a.txt"])?;
+        std::fs::remove_file(root.join("a.txt"))?;
+        std::fs::create_dir(root.join("a.txt"))?;
+        std::fs::write(root.join("a.txt/inner"), "x\n")?;
+        assert!(refuse_restage(root, &staged_files_in(root, &[]), None).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_submodule_with_local_edits_does_not_block_the_commit() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let inner = repo_with(&["lib.txt"])?;
+        let outer = repo_with(&["a.txt"])?;
+        let root = outer.path();
+        let url = inner.path().to_string_lossy().into_owned();
+        test_git::run(
+            root,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "--quiet",
+                "add",
+                &url,
+                "sub",
+            ],
+        )?;
+        std::fs::write(root.join("sub/lib.txt"), "edited\n")?;
+
+        let staged = staged_files_in(root, &[]);
+        assert!(!staged.iter().any(|f| f == "sub"), "{staged:?}");
+        assert!(refuse_restage(root, &staged, None).is_none());
+        assert_eq!(partly_staged(root, &["sub".to_string()]), Some(vec![]));
+        Ok(())
+    }
+
+    #[test]
+    fn a_file_left_out_by_sparse_checkout_is_not_rewritten_or_refused() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = repo_with(&["in.txt", "out.txt"])?;
+        let root = dir.path();
+        test_git::run(root, &["rm", "-q", "--cached", "--", "out.txt"])?;
+        test_git::run(root, &["commit", "-q", "-m", "drop"])?;
+        std::fs::write(root.join("in.txt"), "changed\n")?;
+        test_git::run(root, &["add", "--", "in.txt", "out.txt"])?;
+        test_git::run(root, &["update-index", "--skip-worktree", "--", "out.txt"])?;
+        // Still on disk: a rewrite would not reach the commit, so it is kept
+        // in the list and refused.
+        assert!(refuse_restage(root, &staged_files_in(root, &[]), None).is_some());
+
+        std::fs::remove_file(root.join("out.txt"))?;
+        let staged = staged_files_in(root, &[]);
+        assert_eq!(staged, ["in.txt"]);
+        assert!(refuse_restage(root, &staged, None).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_staged_file_deleted_from_disk_is_still_refused() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = repo_with(&["a.txt"])?;
+        let root = dir.path();
+        std::fs::write(root.join("a.txt"), "changed\n")?;
+        test_git::run(root, &["add", "--", "a.txt"])?;
+        std::fs::remove_file(root.join("a.txt"))?;
+        assert!(refuse_restage(root, &staged_files_in(root, &[]), None).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn files_git_does_not_compare_are_refused() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        test_git::init(root)?;
+        let names = ["assumed.txt", "skipped.txt", "plain.txt"];
+        for name in names {
+            std::fs::write(root.join(name), "one\n")?;
+        }
+        test_git::run(
+            root,
+            &["add", "--", "assumed.txt", "skipped.txt", "plain.txt"],
+        )?;
+        test_git::run(root, &["commit", "-q", "-m", "seed"])?;
+        for name in names {
+            std::fs::write(root.join(name), "two\n")?;
+        }
+        test_git::run(
+            root,
+            &["add", "--", "assumed.txt", "skipped.txt", "plain.txt"],
+        )?;
+        test_git::run(
+            root,
+            &["update-index", "--assume-unchanged", "--", "assumed.txt"],
+        )?;
+        test_git::run(
+            root,
+            &["update-index", "--skip-worktree", "--", "skipped.txt"],
+        )?;
+        for name in ["assumed.txt", "skipped.txt"] {
+            std::fs::write(root.join(name), "two\nnot staged\n")?;
+        }
+
+        for name in ["assumed.txt", "skipped.txt"] {
+            let Some(refused) = refuse_restage(root, &[name.to_string()], None) else {
+                anyhow::bail!("{name} was not refused");
+            };
+            assert!(matches!(refused.status, StepStatus::Fail));
+            assert!(refused.sub_lines.iter().any(|l| l.ends_with(name)));
+        }
+        assert!(refuse_restage(root, &["plain.txt".to_string()], None).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn plain_mode_prints_why_a_step_failed() {
+        let failed = StepResult {
+            status: StepStatus::Fail,
+            detail: Some("path-limited commit".into()),
+            sub_lines: vec!["git add the files, then run git commit without paths.".into()],
+        };
+        let lines = failure_lines(&failed);
+        assert!(lines.iter().any(|l| l.contains("path-limited commit")));
+        assert!(lines.iter().any(|l| l.contains("git add the files")));
+        let passed = StepResult {
+            status: StepStatus::Pass,
+            detail: Some("not shown".into()),
+            sub_lines: vec!["not shown".into()],
+        };
+        assert_eq!(failure_lines(&passed), Vec::<String>::new());
+    }
+
+    #[test]
+    fn only_the_temporary_partial_index_counts_as_path_limited() {
+        assert!(is_path_limited_commit(Some(OsStr::new(
+            "/r/.git/next-index-1.lock"
+        ))));
+        assert!(!is_path_limited_commit(Some(OsStr::new(
+            "/r/.git/index.lock"
+        ))));
+        assert!(!is_path_limited_commit(Some(OsStr::new(".git/index"))));
+        assert!(!is_path_limited_commit(None));
     }
 
     #[test]
