@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 ResQ
+ * Copyright 2026 ResQ Systems, Inc.
  * SPDX-License-Identifier: Apache-2.0
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -627,43 +627,78 @@ fn step_copyright(root: &Path) -> StepResult {
         };
     }
     let exe = self_exe();
-    let ok = Command::new(&exe)
+    let written = Command::new(&exe)
         .arg("copyright")
         .arg("--")
         .args(&files)
         .current_dir(root)
-        .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if !ok {
+        .output();
+    let Some(written) = written.ok().filter(|out| out.status.success()) else {
         return StepResult {
             status: StepStatus::Fail,
             detail: Some("write failed".into()),
             sub_lines: vec![],
         };
-    }
+    };
     restage(&files);
-    let ok = Command::new(&exe)
+    let checked = Command::new(&exe)
         .args(["copyright", "--check", "--"])
         .args(&files)
         .current_dir(root)
-        .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
+        .output();
+    match checked {
+        Ok(out) if out.status.success() => StepResult {
+            status: StepStatus::Pass,
+            detail: None,
+            sub_lines: vec![],
+        },
+        Ok(out) => copyright_failure(
+            root,
+            &String::from_utf8_lossy(&written.stdout),
+            &String::from_utf8_lossy(&out.stdout),
+        ),
+        Err(e) => StepResult {
+            status: StepStatus::Fail,
+            detail: Some("check failed".into()),
+            sub_lines: vec![e.to_string()],
+        },
+    }
+}
+
+/// Describes the headers `resq copyright --check` still objects to after the
+/// rewrite, from the output of both runs.
+///
+/// Most of them are headers the rewrite refused to touch, and that refusal is
+/// what the user has to act on: the file has a header, so "missing" would send
+/// them looking for the wrong thing.
+fn copyright_failure(root: &Path, written: &str, checked: &str) -> StepResult {
+    let path_of = |line: &str| line.split_once("): ").map(|(_, path)| path.to_string());
+    let refused: Vec<&str> = written
+        .lines()
+        .filter(|l| l.starts_with("Refusing to rewrite"))
+        .collect();
+
+    let root_prefix = format!("{}/", root.display());
+    let mut refusals = 0;
+    let sub_lines: Vec<String> = checked
+        .lines()
+        .map(|problem| {
+            let refusal = path_of(problem)
+                .and_then(|path| refused.iter().find(|r| path_of(r).as_ref() == Some(&path)));
+            refusals += usize::from(refusal.is_some());
+            refusal.unwrap_or(&problem).replace(&root_prefix, "")
+        })
+        .collect();
     StepResult {
-        status: if ok {
-            StepStatus::Pass
+        status: StepStatus::Fail,
+        detail: Some(if refusals > 0 {
+            format!("{refusals} header(s) left as they are, fix by hand")
         } else {
-            StepStatus::Fail
-        },
-        detail: if ok {
-            None
-        } else {
-            Some("headers missing".into())
-        },
-        sub_lines: vec![],
+            "headers missing or wrong".into()
+        }),
+        sub_lines,
     }
 }
 
@@ -1281,8 +1316,8 @@ fn run_plain(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_step_list, changeset_outcome, is_vendored, step_changeset, App, ChangesetResponse,
-        StepMsg, StepStatus,
+        build_step_list, changeset_outcome, copyright_failure, is_vendored, step_changeset, App,
+        ChangesetResponse, StepMsg, StepStatus,
     };
     use std::path::Path;
     use std::process::Command;
@@ -1341,6 +1376,28 @@ mod tests {
         Command::new(std::env::current_exe().expect("test binary path"))
             .arg(arg)
             .output()
+    }
+
+    #[test]
+    fn a_refused_header_is_reported_as_refused_not_missing() {
+        let written = "Refusing to rewrite (unrecognised header, target apache-2.0): /r/a.rs\n\
+                       Refusing to rewrite (unrecognised header, target apache-2.0): /r/fine.rs\n\
+                       Done. Updated: 1, Migrated: 0, Skipped: 2, Errors: 0\n";
+        let checked = "Mismatched author (X → ResQ Systems, Inc.): /r/a.rs\n";
+        let res = copyright_failure(Path::new("/r"), written, checked);
+        assert_eq!(res.status, StepStatus::Fail);
+        assert!(!res.detail.unwrap_or_default().contains("missing"));
+        assert_eq!(
+            res.sub_lines,
+            ["Refusing to rewrite (unrecognised header, target apache-2.0): a.rs"]
+        );
+    }
+
+    #[test]
+    fn a_missing_header_is_still_reported_as_missing() {
+        let res = copyright_failure(Path::new("/r"), "", "Missing header: /r/a.rs\n");
+        assert_eq!(res.detail.as_deref(), Some("headers missing or wrong"));
+        assert_eq!(res.sub_lines, ["Missing header: a.rs"]);
     }
 
     #[test]
