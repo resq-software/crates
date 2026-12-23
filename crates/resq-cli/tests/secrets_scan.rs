@@ -237,3 +237,193 @@ fn a_history_scan_git_cannot_run_is_an_error() {
         String::from_utf8_lossy(&out.stdout)
     );
 }
+
+/// Writes a leaking `name` and a `.secretsignore`, and stages both.
+fn staged_leak(name: &str, ignore: &str) -> tempfile::TempDir {
+    let dir = repo();
+    std::fs::write(dir.path().join(name), format!("TOKEN={}\n", fake_token())).unwrap();
+    std::fs::write(dir.path().join(".secretsignore"), ignore).unwrap();
+    git(dir.path(), &["add", "-A"]);
+    dir
+}
+
+#[test]
+fn a_scoped_allowlist_entry_needs_both_the_path_and_the_pattern() {
+    let token = fake_token();
+    for (ignore, clean) in [
+        (format!("conf.txt::{token}\n"), true),
+        ("conf.txt::TOKEN=ghp_\n".to_string(), true),
+        (format!("other.txt::{token}\n"), false),
+        ("conf.txt::not-in-the-line\n".to_string(), false),
+        // Half an entry is not a wildcard.
+        ("conf.txt::\n".to_string(), false),
+        ("::TOKEN\n".to_string(), false),
+        // Bare entries match the line or the path, as before.
+        (format!("{token}\n"), true),
+        ("conf.txt\n".to_string(), true),
+    ] {
+        let dir = staged_leak("conf.txt", &ignore);
+        for mode in ["--staged", "--git-only"] {
+            let out = scan(dir.path(), &[mode]);
+            assert_eq!(!failed(&out), clean, "{mode} with {ignore:?}: {out:?}");
+        }
+    }
+}
+
+#[test]
+fn a_scoped_allowlist_entry_covers_history_too() {
+    let leak = format!("TOKEN={}\n", fake_token());
+    for (ignore, clean) in [
+        ("conf file.txt::TOKEN=ghp_\n", true),
+        ("other.txt::TOKEN=ghp_\n", false),
+    ] {
+        let dir = repo();
+        let root = dir.path();
+        commit_file(root, ".secretsignore", ignore, "allowlist");
+        commit_file(root, "conf file.txt", &leak, "add");
+        commit_file(root, "conf file.txt", "TOKEN=\n", "remove");
+        let out = scan(root, &["--history"]);
+        assert_eq!(!failed(&out), clean, "{ignore:?}: {out:?}");
+    }
+}
+
+#[test]
+fn the_allowlist_file_in_use_is_not_scanned() {
+    // A comment is not an entry, so nothing else would excuse this line.
+    let note = format!("# false positive: TOKEN={}\n", fake_token());
+    let dir = repo();
+    let root = dir.path();
+    commit_file(root, ".secretsignore", &note, "allowlist");
+    for args in [&["--git-only"][..], &["--history"], &[]] {
+        assert!(!failed(&scan(root, args)), "{args:?}");
+    }
+
+    // Only the file in use: with another allowlist it is an ordinary file, and
+    // so is a file of the same name elsewhere.
+    commit_file(root, "allow.txt", "unrelated\n", "another allowlist");
+    let other = root.join("allow.txt");
+    let other = other.to_str().unwrap();
+    assert!(failed(&scan(root, &["--git-only", "--allowlist", other])));
+    std::fs::create_dir(root.join("sub")).unwrap();
+    commit_file(root, "sub/.secretsignore", &note, "nested");
+    assert!(failed(&scan(root, &["--git-only"])));
+}
+
+#[test]
+fn history_scan_reads_added_lines_that_start_with_plus_signs() {
+    let dir = repo();
+    let root = dir.path();
+    commit_file(root, "a.txt", &format!("++TOKEN={}\n", fake_token()), "add");
+    commit_file(root, "a.txt", "\n", "remove");
+    assert!(failed(&scan(root, &["--history"])));
+}
+
+#[test]
+fn a_content_entry_holding_colons_is_not_a_path_rule() {
+    for (entry, dir_name, tail) in [
+        ("crate::dummy", "crates", "// dummy"),
+        ("std::env::var", "mystd", "// env::var"),
+        ("Type::from(", "Type", "// from("),
+    ] {
+        let dir = repo();
+        let root = dir.path();
+        std::fs::create_dir(root.join(dir_name)).unwrap();
+        std::fs::write(
+            root.join(dir_name).join("prod.rs"),
+            format!("TOKEN={} {tail}\n", fake_token()),
+        )
+        .unwrap();
+        std::fs::write(root.join(".secretsignore"), format!("{entry}\n")).unwrap();
+        git(root, &["add", "-A"]);
+        let out = scan(root, &["--git-only"]);
+        assert!(failed(&out), "{entry} hid a token: {out:?}");
+    }
+    // A file name without a dot still works as the path.
+    let dir = staged_leak("Makefile", "Makefile::TOKEN=ghp_\n");
+    assert!(!failed(&scan(dir.path(), &["--git-only"])));
+}
+
+#[test]
+fn history_paths_are_relative_to_the_scanned_directory() {
+    let note = format!("# false positive: TOKEN={}\n", fake_token());
+    let dir = repo();
+    let top = dir.path();
+    let sub = top.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    std::fs::write(sub.join("package.json"), "{}\n").unwrap();
+    // The allowlist in use, and a file it excuses by a path below `sub`.
+    let allow = format!("{note}./a.txt::x\nconf.txt::TOKEN=ghp_\n");
+    commit_file(top, "sub/.secretsignore", &allow, "allowlist");
+    commit_file(top, "sub/conf.txt", &note, "add");
+    let out = scan(&sub, &["--history"]);
+    assert!(!failed(&out), "{out:?}");
+
+    // The file of the same name above it is not in use.
+    commit_file(top, ".secretsignore", &note, "leak above");
+    commit_file(top, ".secretsignore", "\n", "remove");
+    let out = scan(&sub, &["--history"]);
+    assert!(failed(&out), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("../.secretsignore"),
+        "finding does not name its file: {out:?}"
+    );
+}
+
+#[test]
+fn history_scan_does_not_depend_on_the_users_git_config() {
+    let leak = format!("TOKEN={}\n", fake_token());
+    for (key, value) in [
+        ("color.ui", "always"),
+        ("color.diff", "always"),
+        ("diff.noprefix", "true"),
+        ("diff.mnemonicPrefix", "true"),
+        ("diff.relative", "true"),
+        ("log.showRoot", "false"),
+    ] {
+        let dir = repo();
+        let root = dir.path();
+        git(root, &["config", key, value]);
+        let sub = root.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("package.json"), "{}\n").unwrap();
+        // The leak is in the first commit.
+        commit_file(root, "sub/conf.txt", &leak, "add");
+        commit_file(root, "sub/conf.txt", "TOKEN=\n", "remove");
+        for from in [root, &sub] {
+            let out = scan(from, &["--history"]);
+            assert!(failed(&out), "{key}={value}");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(!stdout.contains("../"), "{key}={value}: {stdout}");
+        }
+        commit_file(root, "sub/.secretsignore", "conf.txt::TOKEN\n", "allow");
+        assert!(!failed(&scan(&sub, &["--history"])), "{key}={value}");
+    }
+}
+
+#[test]
+fn a_history_finding_names_the_line_in_its_file() {
+    let dir = repo();
+    let root = dir.path();
+    std::fs::write(root.join("a.txt"), "1\n2\n3\n4\n5\n").unwrap();
+    std::fs::write(root.join("b.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n9\n").unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "seed"]);
+    std::fs::write(root.join("a.txt"), "1\n2\n3\n4\n5\n6\n").unwrap();
+    let body = format!("new\n1\n2\n3\n4\n5\n6\n7\nTOKEN={}\n9\n", fake_token());
+    commit_file(root, "a.txt", "1\n2\n3\n4\n5\n6\n", "more");
+    commit_file(root, "b.txt", &body, "leak");
+    let out = scan(root, &["--history"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("b.txt L9:"), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_allowlist_does_not_hide_the_file_it_points_to() {
+    let dir = repo();
+    let root = dir.path();
+    std::fs::write(root.join("prod.env"), format!("# TOKEN={}\n", fake_token())).unwrap();
+    std::os::unix::fs::symlink("prod.env", root.join(".secretsignore")).unwrap();
+    git(root, &["add", "-A"]);
+    assert!(failed(&scan(root, &["--git-only"])));
+}

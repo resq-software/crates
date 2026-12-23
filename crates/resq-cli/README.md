@@ -260,7 +260,7 @@ Scans source files for hardcoded credentials, API keys, private keys, tokens, an
 | `--root <DIR>` | `PathBuf` | `.` | Root directory to scan |
 | `--git-only` | `bool` | `true` | Only scan git-tracked files |
 | `-v, --verbose` | `bool` | `false` | Show verbose output (print matched content) |
-| `--allowlist <FILE>` | `PathBuf` | none | Path to allowlist file (one pattern per line) |
+| `--allowlist <FILE>` | `PathBuf` | none | Path to allowlist file, one entry per line: `pattern` or `path::pattern` |
 | `--staged` | `bool` | `false` | Scan only staged git changes (for pre-commit hook) |
 | `--history` | `bool` | `false` | Also scan git history (all commits reachable from HEAD) |
 | `--since <REV>` | `String` | none | Limit history scan to commits after this rev/date (e.g. `"30 days ago"`, `"v1.0.0"`) |
@@ -543,7 +543,7 @@ The `pre-commit` and `audit` commands shell out to external tools (`osv-scanner`
 - **Project root detection**: The CLI walks up the directory tree looking for `resQ.sln`, `package.json`, `Cargo.toml`, `pyproject.toml`, or `.git` to locate the project root.
 - **Gitignore integration**: The `secrets` and `copyright` commands parse `.gitignore` for directory exclusion. When `.gitignore` is missing, a built-in fallback list is used (`node_modules`, `.git`, `dist`, `build`, `.next`, `target`, `__pycache__`, `.venv`, `venv`, `vendor`, `.turbo`, `coverage`).
 - **OSV Scanner config**: If `osv-scanner.toml` exists at the project root, it is passed automatically to the `audit` command.
-- **Secrets allowlist**: Create a text file with one pattern per line and pass it via `--allowlist`.
+- **Secrets allowlist**: Put one entry per line in `.secretsignore` at the repository root, or pass another file via `--allowlist`. `path::pattern` excuses lines containing `pattern` in files whose path contains `path`, which must hold a `/` or `.` or be a whole file name. A bare `pattern` excuses any line or file path containing it, in `--history` too. The allowlist file itself is not scanned, so never put a real credential in it.
 - **Changesets**: Version changesets are stored as markdown files in `.changesets/` at the repository root.
 
 ## Exit Codes

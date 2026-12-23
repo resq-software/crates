@@ -61,7 +61,8 @@ pub struct SecretsArgs {
     #[arg(short = 'v', id = "secrets_verbose")]
     pub verbose: bool,
 
-    /// Path to allowlist file (one pattern per line)
+    /// Path to allowlist file, one entry per line: `pattern` matches the line or
+    /// the file path, `path::pattern` needs both to match
     #[arg(long)]
     pub allowlist: Option<PathBuf>,
 
@@ -782,16 +783,30 @@ fn since_args(root: &Path, since: &str) -> Result<Vec<String>> {
     anyhow::bail!("--since '{since}' is neither a commit nor a date")
 }
 
-/// Collect (`commit_hash`, `addition_lines`) pairs from git log -p for history
+/// A line some commit added, and the file it was added to.
+#[derive(Debug, PartialEq)]
+struct AddedLine {
+    path: String,
+    /// Line number in the file as of that commit.
+    number: usize,
+    text: String,
+}
+
+/// Collect (`commit_hash`, added lines) pairs from git log -p for history
 /// scanning. A git failure is an error: an empty history reads as clean.
-fn get_history_diffs(root: &Path, since: Option<&str>) -> Result<Vec<(String, Vec<String>)>> {
+fn get_history_diffs(root: &Path, since: Option<&str>) -> Result<Vec<(String, Vec<AddedLine>)>> {
     let range = match since {
         Some(since) => since_args(root, since)?,
         None => vec!["--all".into()],
     };
     let mut cmd = Command::new("git");
+    // The user's config can change what is printed below, and it is parsed.
+    cmd.args(["-c", "core.quotePath=false"]);
+    cmd.args(["-c", "diff.relative=false", "-c", "log.showRoot=true"]);
     // `R`: a rename that also edits the file adds lines too.
     cmd.args(["log", "--format=%H", "-p", "--diff-filter=ACMR"]);
+    cmd.args(["--src-prefix=a/", "--dst-prefix=b/"]);
+    cmd.arg("--no-color");
     cmd.args(&range);
     cmd.current_dir(root);
 
@@ -801,29 +816,95 @@ fn get_history_diffs(root: &Path, since: Option<&str>) -> Result<Vec<(String, Ve
         "git log failed: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     );
+    let prefix = repo_prefix(root)?;
+    let history = parse_history(&String::from_utf8_lossy(&output.stdout))
+        .into_iter()
+        .map(|(hash, lines)| {
+            let lines = lines
+                .into_iter()
+                .map(|line| AddedLine {
+                    path: relative_to_prefix(&line.path, &prefix),
+                    ..line
+                })
+                .collect();
+            (hash, lines)
+        })
+        .collect();
+    Ok(history)
+}
 
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut result: Vec<(String, Vec<String>)> = Vec::new();
-    let mut current_hash = String::new();
-    let mut additions: Vec<String> = Vec::new();
+/// Path of `root` below the top of its repository, ending in `/`, or empty.
+fn repo_prefix(root: &Path) -> Result<String> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--show-prefix"])
+        .current_dir(root)
+        .output()?;
+    anyhow::ensure!(
+        out.status.success(),
+        "git rev-parse failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    let prefix = String::from_utf8_lossy(&out.stdout);
+    Ok(prefix.trim_end_matches(['\r', '\n']).to_string())
+}
 
-    for line in text.lines() {
+/// Turns a path from the top of the repository into one from the scanned
+/// directory, as the tree scan and the allowlist name files.
+fn relative_to_prefix(path: &str, prefix: &str) -> String {
+    path.strip_prefix(prefix).map_or_else(
+        || format!("{}{path}", "../".repeat(prefix.matches('/').count())),
+        ToString::to_string,
+    )
+}
+
+/// First line of the new file in a hunk header, `@@ -1,2 +3,4 @@`.
+fn hunk_start(header: &str) -> usize {
+    header
+        .split_once(" +")
+        .and_then(|(_, new)| new.split([',', ' ']).next())
+        .and_then(|start| start.parse().ok())
+        .unwrap_or(0)
+}
+
+fn parse_history(log: &str) -> Vec<(String, Vec<AddedLine>)> {
+    let mut result: Vec<(String, Vec<AddedLine>)> = Vec::new();
+    let mut path = String::new();
+    // Only the header before the first hunk names files. Inside a hunk, a line
+    // that looks like `+++ b/x` is added text.
+    let mut in_hunk = false;
+    let mut number = 0;
+
+    for line in log.lines() {
         if line.len() == 40 && line.chars().all(|c| c.is_ascii_hexdigit()) {
-            if !current_hash.is_empty() && !additions.is_empty() {
-                result.push((current_hash.clone(), additions.clone()));
-                additions.clear();
+            result.push((line.to_string(), Vec::new()));
+        } else if line.starts_with("diff --git ") {
+            in_hunk = false;
+            path.clear();
+        } else if line.starts_with("@@ ") {
+            in_hunk = true;
+            number = hunk_start(line);
+        } else if !in_hunk {
+            if let Some(name) = line.strip_prefix("+++ ") {
+                // git quotes names holding a quote or control character, and
+                // ends names holding a space with a tab.
+                let name = name.trim_end_matches('\t').trim_matches('"');
+                path = name.strip_prefix("b/").unwrap_or(name).to_string();
             }
-            current_hash = line.to_string();
-        } else if let Some(rest) = line.strip_prefix('+') {
-            if !rest.starts_with("++") {
-                additions.push(rest.to_string());
+        } else if let Some(text) = line.strip_prefix('+') {
+            if let Some((_, added)) = result.last_mut() {
+                added.push(AddedLine {
+                    path: path.clone(),
+                    number,
+                    text: text.to_string(),
+                });
             }
+            number += 1;
+        } else if !line.starts_with(['-', '\\']) {
+            number += 1;
         }
     }
-    if !current_hash.is_empty() && !additions.is_empty() {
-        result.push((current_hash, additions));
-    }
-    Ok(result)
+    result.retain(|(_, added)| !added.is_empty());
+    result
 }
 
 // ── Skip Logic ────────────────────────────────────────────────────────────────
@@ -915,10 +996,45 @@ fn load_allowlist(path: &Path) -> Vec<String> {
 /// pattern would suppress one rule declaration and miss its neighbour two lines
 /// away. Callers write patterns against the text they can see in the file, so
 /// that is what they are matched against.
+///
+/// A bare entry matches the line or the path. `path::pattern` needs the path to
+/// contain `path` and the line to contain `pattern`, so it excuses one string in
+/// one place. An entry with `::` is still tried as a bare one first, because
+/// `std::env::var` is also a plain content pattern.
 fn is_allowlisted(line: &str, file: &str, allowlist: &[String]) -> bool {
-    allowlist
-        .iter()
-        .any(|pattern| line.contains(pattern) || file.contains(pattern))
+    allowlist.iter().any(|entry| {
+        line.contains(entry)
+            || file.contains(entry)
+            || scoped_entry(entry, file)
+                .is_some_and(|(path, pattern)| file.contains(path) && line.contains(pattern))
+    })
+}
+
+/// Splits a `path::pattern` entry, or returns `None` for a content pattern that
+/// happens to hold `::`.
+///
+/// `crate::dummy` must not excuse every `dummy` below `crates/`, so the path half
+/// has to hold a `/` or a `.`, or be the whole name of `file`. An empty half
+/// would match everything.
+fn scoped_entry<'a>(entry: &'a str, file: &str) -> Option<(&'a str, &'a str)> {
+    let (path, pattern) = entry.split_once("::")?;
+    let is_path = path.contains(['/', '.']) || file.rsplit('/').next() == Some(path);
+    (is_path && !path.is_empty() && !pattern.is_empty()).then_some((path, pattern))
+}
+
+/// The allowlist's path relative to `root`, as findings name it, or `None` when
+/// it does not exist or lies outside.
+fn allowlist_rel_path(root: &Path, allowlist: &Path) -> Option<String> {
+    // Only the directory is resolved: if the allowlist is a link, the file it
+    // points to is still scanned.
+    let dir = std::path::absolute(allowlist)
+        .ok()?
+        .parent()?
+        .canonicalize()
+        .ok()?;
+    let allowlist = dir.join(allowlist.file_name()?);
+    let rel = allowlist.strip_prefix(root.canonicalize().ok()?).ok()?;
+    Some(rel.to_string_lossy().into_owned())
 }
 
 // ── Line Scanning ─────────────────────────────────────────────────────────────
@@ -1023,6 +1139,8 @@ pub async fn run(args: SecretsArgs) -> Result<()> {
         .allowlist
         .unwrap_or_else(|| root.join(".secretsignore"));
     let allowlist = load_allowlist(&allowlist_path);
+    // The allowlist quotes what it excuses, so scanning it reports itself.
+    let allowlist_file = allowlist_rel_path(&root, &allowlist_path);
     let ignore_matcher = crate::gitignore::load(&root);
 
     if args.verbose {
@@ -1049,12 +1167,16 @@ pub async fn run(args: SecretsArgs) -> Result<()> {
 
         diffs.par_iter().for_each(|(hash, lines)| {
             let mut local: Vec<(String, Finding)> = Vec::new();
-            for (i, line) in lines.iter().enumerate() {
+            for line in lines {
+                if allowlist_file.as_ref() == Some(&line.path) {
+                    continue;
+                }
                 let mut findings: Vec<Finding> = Vec::new();
                 scan_line(
-                    line,
-                    i,
-                    &format!("commit:{}", &hash[..8]),
+                    &line.text,
+                    line.number.saturating_sub(1),
+                    // Ends in the path, so path rules work as on the tree.
+                    &format!("commit:{}/{}", &hash[..8], line.path),
                     &rules,
                     &prefilter,
                     &allowlist,
@@ -1076,7 +1198,8 @@ pub async fn run(args: SecretsArgs) -> Result<()> {
         } else {
             println!("\n🚨 History findings:");
             for (hash, f) in &history_findings {
-                println!("   {} L{}: [{}]", &hash[..8], f.line, f.rule);
+                let path = f.file.split_once('/').map_or("", |(_, path)| path);
+                println!("   {} {path} L{}: [{}]", &hash[..8], f.line, f.rule);
                 if args.verbose {
                     println!("      {}", f.content);
                 }
@@ -1135,6 +1258,9 @@ pub async fn run(args: SecretsArgs) -> Result<()> {
             .unwrap_or(file_path)
             .to_string_lossy()
             .to_string();
+        if allowlist_file.as_ref() == Some(&rel_path) {
+            return;
+        }
 
         let mut local: Vec<Finding> = Vec::new();
         for (line_num, line) in content.lines().enumerate() {
@@ -1201,7 +1327,7 @@ pub async fn run(args: SecretsArgs) -> Result<()> {
         file_count
     );
     println!("   Rotate any exposed credentials immediately.");
-    println!("   Add false positives to .secretsignore");
+    println!("   Add false positives to .secretsignore, as path::pattern");
 
     std::process::exit(1);
 }
@@ -1408,12 +1534,14 @@ mod tests {
         test_git::run(root, &["add", "--", "new.txt"])?;
         test_git::run(root, &["commit", "-q", "-m", "move"])?;
 
-        let added: Vec<String> = get_history_diffs(root, None)?
+        let added: Vec<AddedLine> = get_history_diffs(root, None)?
             .into_iter()
             .flat_map(|(_, lines)| lines)
             .collect();
         assert!(
-            added.iter().any(|l| l == "added in the rename"),
+            added
+                .iter()
+                .any(|l| l.text == "added in the rename" && l.path == "new.txt"),
             "line added in the rename not scanned: {added:?}"
         );
         Ok(())
