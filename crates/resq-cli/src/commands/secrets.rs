@@ -1434,7 +1434,7 @@ mod tests {
         // The same JSON without the marker is ordinary content and stays
         // scanned: only the line gh-aw generates earns the exemption.
         let line = metadata_line().replace("# gh-aw-metadata:", "# notes:");
-        assert!(gh_aw_metadata_hashes(&line).is_empty());
+        assert_eq!(gh_aw_metadata_hashes(&line), [] as [&str; 0]);
     }
 
     #[test]
