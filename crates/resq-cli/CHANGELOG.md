@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.3](https://github.com/resq-software/crates/releases/tag/resq-cli-v0.5.3) - 2026-12-23
+
+### CI
+
+- Enable the private-name guard on this repo ([#264](https://github.com/resq-software/crates/pull/264))
+
+### Fixed
+
+- *(secrets)* Stop flagging gh-aw generated hashes as high-entropy secrets ([#292](https://github.com/resq-software/crates/pull/292))
+- *(hooks)* Run git lfs pre-push unconditionally, not behind a probe ([#291](https://github.com/resq-software/crates/pull/291))
+- *(hooks)* Name the workspace in lockfile advice, and report RESQ_PRECOMMIT_SKIP ([#289](https://github.com/resq-software/crates/pull/289))
+- *(hooks)* Probe for LFS before invoking it in pre-push ([#290](https://github.com/resq-software/crates/pull/290))
+- *(hooks)* Run Git LFS from the canonical pre-push ([#288](https://github.com/resq-software/crates/pull/288))
+- *(resq-cli)* Make the pre-commit version prompt finish and report failures ([#287](https://github.com/resq-software/crates/pull/287))
+- *(hooks)* Give prepare-commit-msg skip control, and stop lying about versioning ([#248](https://github.com/resq-software/crates/pull/248))
+
+
 ## [0.5.2](https://github.com/resq-software/crates/releases/tag/resq-cli-v0.5.2) - 2026-10-02
 
 
