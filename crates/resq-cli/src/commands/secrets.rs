@@ -69,11 +69,11 @@ pub struct SecretsArgs {
     #[arg(long)]
     pub staged: bool,
 
-    /// Also scan git history (all commits reachable from HEAD)
+    /// Also scan git history (every commit on any ref); a finding fails the scan
     #[arg(long)]
     pub history: bool,
 
-    /// Limit history scan to commits after this rev/date (e.g. "30 days ago", "v1.0.0")
+    /// Limit history to commits after a commit (up to HEAD) or a date on any ref (e.g. "v1.0.0", "30 days ago")
     #[arg(long)]
     pub since: Option<String>,
 }
@@ -679,45 +679,122 @@ fn is_generated_hex(line: &str, rel_path: &str, matched: &str) -> bool {
 
 // ── Git File Collection ───────────────────────────────────────────────────────
 
-fn get_git_files(root: &Path, staged: bool) -> Vec<PathBuf> {
-    if staged {
-        return crate::utils::staged_paths(root, crate::utils::STAGED_CONTENT)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|l| root.join(l))
-            // Not `is_file`: that follows a staged symlink to its target,
-            // which may be outside the repository. A link's content is a path.
-            .filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()))
-            .collect();
-    }
-    let args = ["ls-files", "--cached", "--others", "--exclude-standard"];
-
-    let output = Command::new("git").args(args).current_dir(root).output();
-
-    match output {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(|l| root.join(l.trim()))
-            .filter(|p| p.is_file())
-            .collect(),
-        _ => vec![],
-    }
+/// Run git in `root` and return its output. A failure is an error: an empty
+/// listing would read as a clean scan.
+fn git_stdout(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let out = Command::new("git").args(args).current_dir(root).output()?;
+    anyhow::ensure!(
+        out.status.success(),
+        "git {} failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(out.stdout)
 }
 
-/// Collect (`commit_hash`, `addition_lines`) pairs from git log -p for history scanning.
-fn get_history_diffs(root: &Path, since: Option<&str>) -> Vec<(String, Vec<String>)> {
+/// The staged regular files, or every tracked and untracked-but-not-ignored
+/// file. `-z` keeps a non-ASCII name as it is; without it git quotes the name
+/// and the path no longer matches the file.
+fn get_git_files(root: &Path, staged: bool) -> Result<Vec<PathBuf>> {
+    if staged {
+        let regular = staged_regular_files(root)?;
+        let names = crate::utils::staged_paths(root, crate::utils::STAGED_CONTENT)
+            .ok_or_else(|| anyhow::anyhow!("git could not list the staged files"))?;
+        return Ok(names
+            .into_iter()
+            // The index mode, not the worktree: a staged symlink's content is
+            // a path, and a staged file may since have left the worktree.
+            .filter(|p| regular.contains(p))
+            .map(|l| root.join(l))
+            .collect());
+    }
+    let listing = git_stdout(
+        root,
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
+    )?;
+    Ok(String::from_utf8_lossy(&listing)
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(|p| root.join(p))
+        // Not `is_file`: that follows a symlink to its target, which may be
+        // outside the repository.
+        .filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()))
+        .collect())
+}
+
+/// Index paths whose mode is a regular file (`100644` or `100755`), so not a
+/// symlink (`120000`) or a submodule (`160000`).
+fn staged_regular_files(root: &Path) -> Result<std::collections::HashSet<String>> {
+    let index = git_stdout(root, &["ls-files", "-s", "-z", "--full-name", "--", ":/"])?;
+    Ok(String::from_utf8_lossy(&index)
+        .split('\0')
+        .filter_map(|entry| entry.split_once('\t'))
+        .filter(|(meta, _)| meta.starts_with("100"))
+        .map(|(_, path)| path.to_string())
+        .collect())
+}
+
+/// The bytes to scan for `file`: for `--staged` the staged blob, which is what
+/// the commit will hold, and otherwise the file on disk.
+fn read_for_scan(root: &Path, file: &Path, listing: Listing) -> Result<Vec<u8>> {
+    if !matches!(listing, Listing::Staged) {
+        return Ok(fs::read(file)?);
+    }
+    let rel = file.strip_prefix(root).unwrap_or(file).to_string_lossy();
+    git_stdout(root, &["cat-file", "blob", &format!(":0:{rel}")])
+}
+
+/// The `git log` arguments that limit history to what came after `since`: the
+/// range up to HEAD for a commit, every ref for a date. Git reads a date it
+/// cannot parse as "now", which would scan nothing, so anything that is
+/// neither is refused.
+fn since_args(root: &Path, since: &str) -> Result<Vec<String>> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+        .arg(format!("{since}^{{commit}}"))
+        .current_dir(root)
+        .output()?;
+    if out.status.success() {
+        let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Ok(vec![format!("{sha}..HEAD")]);
+    }
+    let date = Regex::new(concat!(
+        r"(?i)^(\d{4}-\d{2}-\d{2}([ T].*)?",
+        r"|\d+[ ._](second|minute|hour|day|week|month|year)s?([ ._]ago)?",
+        r"|yesterday|today|midnight|noon",
+        r"|last[ ._](week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday))$",
+    ))?;
+    if date.is_match(since.trim()) {
+        return Ok(vec!["--all".into(), format!("--since={since}")]);
+    }
+    anyhow::bail!("--since '{since}' is neither a commit nor a date")
+}
+
+/// Collect (`commit_hash`, `addition_lines`) pairs from git log -p for history
+/// scanning. A git failure is an error: an empty history reads as clean.
+fn get_history_diffs(root: &Path, since: Option<&str>) -> Result<Vec<(String, Vec<String>)>> {
+    let range = match since {
+        Some(since) => since_args(root, since)?,
+        None => vec!["--all".into()],
+    };
     let mut cmd = Command::new("git");
     // `R`: a rename that also edits the file adds lines too.
-    cmd.args(["log", "--all", "--format=%H", "-p", "--diff-filter=ACMR"]);
-    if let Some(s) = since {
-        cmd.arg(format!("--since={s}"));
-    }
+    cmd.args(["log", "--format=%H", "-p", "--diff-filter=ACMR"]);
+    cmd.args(&range);
     cmd.current_dir(root);
 
-    let output = match cmd.output() {
-        Ok(o) if o.status.success() => o,
-        _ => return vec![],
-    };
+    let output = cmd.output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "git log failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
 
     let text = String::from_utf8_lossy(&output.stdout);
     let mut result: Vec<(String, Vec<String>)> = Vec::new();
@@ -740,22 +817,58 @@ fn get_history_diffs(root: &Path, since: Option<&str>) -> Vec<(String, Vec<Strin
     if !current_hash.is_empty() && !additions.is_empty() {
         result.push((current_hash, additions));
     }
-    result
+    Ok(result)
 }
 
 // ── Skip Logic ────────────────────────────────────────────────────────────────
 
-fn should_skip(path: &Path, ignore_matcher: &crate::gitignore::Matcher) -> bool {
+/// Where the files to scan come from.
+#[derive(Debug, Clone, Copy)]
+enum Listing {
+    /// The files staged for the next commit (`--staged`).
+    Staged,
+    /// Tracked files plus untracked ones git does not ignore (`--git-only`).
+    Tracked,
+    /// Every file under the root, minus what `.gitignore` names.
+    Walk,
+}
+
+/// The files to scan for `listing`, after the skip rules.
+///
+/// `.gitignore` only applies to the directory walk. A file git lists is one git
+/// will commit, even when `.gitignore` names it (it was added with `git add -f`
+/// or tracked before the rule), so skipping it would hide exactly the leak the
+/// scan exists to catch.
+fn files_to_scan(
+    root: &Path,
+    listing: Listing,
+    ignore_matcher: &crate::gitignore::Matcher,
+) -> Result<Vec<PathBuf>> {
+    let files = match listing {
+        Listing::Staged => return Ok(keep_scannable(get_git_files(root, true)?)),
+        Listing::Tracked => return Ok(keep_scannable(get_git_files(root, false)?)),
+        Listing::Walk => WalkDir::new(root)
+            .into_iter()
+            .filter_map(std::result::Result::ok)
+            .filter(|e| e.file_type().is_file())
+            .map(walkdir::DirEntry::into_path),
+    };
+    // Files being scanned are regular files, so `is_dir = false`.
+    Ok(keep_scannable(
+        files.filter(|p| !ignore_matcher.is_ignored(p, false)),
+    ))
+}
+
+fn keep_scannable(files: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    files.into_iter().filter(|p| !should_skip(p)).collect()
+}
+
+fn should_skip(path: &Path) -> bool {
     const SKIP_EXT: &[&str] = &[
         "png", "jpg", "jpeg", "gif", "ico", "svg", "webp", "woff", "woff2", "ttf", "eot", "mp3",
         "mp4", "wav", "avi", "mov", "pdf", "zip", "gz", "tar", "bz2", "7z", "rar", "exe", "dll",
         "so", "dylib", "o", "a", "wasm", "lock",
     ];
-
-    // Files being scanned are regular files, so `is_dir = false`.
-    if ignore_matcher.is_ignored(path, false) {
-        return true;
-    }
 
     if let Some(ext) = path.extension() {
         let ext = ext.to_string_lossy().to_lowercase();
@@ -914,6 +1027,8 @@ pub async fn run(args: SecretsArgs) -> Result<()> {
     }
 
     // ── History scanning ──────────────────────────────────────────────────────
+    // A finding in history fails the scan even when the current files are clean.
+    let mut history_dirty = false;
     if args.history {
         println!("📜 Scanning git history{}...", {
             args.since
@@ -921,7 +1036,7 @@ pub async fn run(args: SecretsArgs) -> Result<()> {
                 .map_or_default(|s| format!(" since {s}"))
         });
 
-        let diffs = get_history_diffs(&root, args.since.as_deref());
+        let diffs = get_history_diffs(&root, args.since.as_deref())?;
         println!("   {} commits to check", diffs.len());
 
         let all_findings: Mutex<Vec<(String, Finding)>> = Mutex::new(Vec::new());
@@ -949,6 +1064,7 @@ pub async fn run(args: SecretsArgs) -> Result<()> {
         });
 
         let history_findings = all_findings.into_inner().unwrap();
+        history_dirty = !history_findings.is_empty();
         if history_findings.is_empty() {
             println!("✅ No secrets found in git history.");
         } else {
@@ -968,33 +1084,34 @@ pub async fn run(args: SecretsArgs) -> Result<()> {
     }
 
     // ── Current tree scanning ─────────────────────────────────────────────────
-    let files: Vec<PathBuf> = if args.staged {
-        get_git_files(&root, true)
+    let listing = if args.staged {
+        Listing::Staged
     } else if args.git_only {
-        get_git_files(&root, false)
+        Listing::Tracked
     } else {
-        WalkDir::new(&root)
-            .into_iter()
-            .filter_map(std::result::Result::ok)
-            .filter(|e| e.file_type().is_file())
-            .map(walkdir::DirEntry::into_path)
-            .collect()
+        Listing::Walk
     };
-
-    let files: Vec<PathBuf> = files
-        .into_iter()
-        .filter(|p| !should_skip(p, &ignore_matcher))
-        .collect();
+    let files = files_to_scan(&root, listing, &ignore_matcher)?;
 
     if args.verbose {
         println!("📂 Scanning {} files...", files.len());
     }
 
     let all_findings: Mutex<Vec<Finding>> = Mutex::new(Vec::new());
+    let unread: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     files.par_iter().for_each(|file_path| {
-        let content_bytes = match fs::read(file_path) {
+        let content_bytes = match read_for_scan(&root, file_path, listing) {
             Ok(c) => c,
+            // A staged file that is skipped would read as a clean commit.
+            Err(e) if matches!(listing, Listing::Staged) => {
+                let rel = file_path.strip_prefix(&root).unwrap_or(file_path);
+                unread
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}: {e}", rel.display()));
+                return;
+            }
             Err(_) => return,
         };
 
@@ -1026,8 +1143,26 @@ pub async fn run(args: SecretsArgs) -> Result<()> {
     });
 
     let mut all_findings = all_findings.into_inner().unwrap();
+    let unread = unread.into_inner().unwrap();
+
+    if !unread.is_empty() {
+        eprintln!(
+            "❌ Could not read {} staged file(s), so the scan is incomplete:",
+            unread.len()
+        );
+        for entry in &unread {
+            eprintln!("   {entry}");
+        }
+    }
 
     if all_findings.is_empty() {
+        if !unread.is_empty() {
+            std::process::exit(1);
+        }
+        if history_dirty {
+            println!("✅ No secrets detected in the current files");
+            std::process::exit(1);
+        }
         println!("✅ No secrets detected");
         return Ok(());
     }
@@ -1109,11 +1244,120 @@ mod tests {
         std::fs::write(root.join("new.txt"), format!("{}added\n", test_git::body()))?;
         test_git::run(root, &["add", "--", "new.txt"])?;
 
-        let files = get_git_files(root, true);
+        let files = get_git_files(root, true)?;
         assert!(
             files.iter().any(|p| p.ends_with("new.txt")),
             "edited rename not scanned: {files:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn staged_scan_sees_a_force_added_ignored_file() -> anyhow::Result<()> {
+        use crate::utils::test_git;
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        test_git::init(root)?;
+        std::fs::write(root.join(".gitignore"), ".env\n")?;
+        std::fs::write(root.join(".env"), "TOKEN=x\n")?;
+        test_git::run(root, &["add", "--", ".gitignore"])?;
+        test_git::run(root, &["add", "-f", "--", ".env"])?;
+        let matcher = crate::gitignore::load(root);
+
+        for listing in [Listing::Staged, Listing::Tracked] {
+            let files = files_to_scan(root, listing, &matcher)?;
+            assert!(
+                files.iter().any(|p| p.ends_with(".env")),
+                "{listing:?} skipped a file git tracks: {files:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn staged_scan_reads_what_the_commit_will_hold() -> anyhow::Result<()> {
+        use crate::utils::test_git;
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        test_git::init(root)?;
+        // Staged, then changed in the worktree without staging again.
+        std::fs::write(root.join("edited.txt"), "staged\n")?;
+        // Staged, then removed from the worktree.
+        std::fs::write(root.join("removed.txt"), "removed\n")?;
+        test_git::run(root, &["add", "--", "edited.txt", "removed.txt"])?;
+        std::fs::write(root.join("edited.txt"), "worktree\n")?;
+        std::fs::remove_file(root.join("removed.txt"))?;
+        let matcher = crate::gitignore::load(root);
+
+        let files = files_to_scan(root, Listing::Staged, &matcher)?;
+        for name in ["edited.txt", "removed.txt"] {
+            assert!(files.iter().any(|p| p.ends_with(name)), "{name}: {files:?}");
+        }
+        let edited = read_for_scan(root, &root.join("edited.txt"), Listing::Staged)?;
+        assert_eq!(edited, b"staged\n");
+        let removed = read_for_scan(root, &root.join("removed.txt"), Listing::Staged)?;
+        assert_eq!(removed, b"removed\n");
+        Ok(())
+    }
+
+    #[test]
+    fn a_directory_walk_still_skips_ignored_files() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        std::fs::write(root.join(".gitignore"), ".env\n")?;
+        std::fs::write(root.join(".env"), "TOKEN=x\n")?;
+        std::fs::write(root.join("app.txt"), "a\n")?;
+        let matcher = crate::gitignore::load(root);
+
+        let files = files_to_scan(root, Listing::Walk, &matcher)?;
+        assert!(files.iter().any(|p| p.ends_with("app.txt")), "{files:?}");
+        assert!(!files.iter().any(|p| p.ends_with(".env")), "{files:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn git_listings_keep_a_non_ascii_name() -> anyhow::Result<()> {
+        use crate::utils::test_git;
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        test_git::init(root)?;
+        std::fs::write(root.join("café.txt"), "a\n")?;
+        test_git::run(root, &["add", "--", "café.txt"])?;
+        let matcher = crate::gitignore::load(root);
+
+        for listing in [Listing::Staged, Listing::Tracked] {
+            let files = files_to_scan(root, listing, &matcher)?;
+            assert!(
+                files.iter().any(|p| p.ends_with("café.txt")),
+                "{listing:?}: {files:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_git_listing_git_cannot_make_is_an_error() -> anyhow::Result<()> {
+        if crate::utils::test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        // Not a repository: an empty listing would read as a clean scan.
+        let dir = tempfile::tempdir()?;
+        let matcher = crate::gitignore::load(dir.path());
+        for listing in [Listing::Staged, Listing::Tracked] {
+            assert!(
+                files_to_scan(dir.path(), listing, &matcher).is_err(),
+                "{listing:?} read as clean"
+            );
+        }
         Ok(())
     }
 
@@ -1133,7 +1377,7 @@ mod tests {
         std::os::unix::fs::symlink(outside.path().join("target.txt"), root.join("link.txt"))?;
         test_git::run(root, &["add", "--", "a.txt", "link.txt"])?;
 
-        let files = get_git_files(root, true);
+        let files = get_git_files(root, true)?;
         assert_eq!(files, vec![root.join("a.txt")]);
         Ok(())
     }
@@ -1158,7 +1402,7 @@ mod tests {
         test_git::run(root, &["add", "--", "new.txt"])?;
         test_git::run(root, &["commit", "-q", "-m", "move"])?;
 
-        let added: Vec<String> = get_history_diffs(root, None)
+        let added: Vec<String> = get_history_diffs(root, None)?
             .into_iter()
             .flat_map(|(_, lines)| lines)
             .collect();
