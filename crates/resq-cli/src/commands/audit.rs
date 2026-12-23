@@ -1,6 +1,5 @@
 /*
- * Copyright 2026 ResQ
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright 2026 ResQ Systems, Inc.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -118,8 +117,45 @@ fn is_osv_noise(line: &str) -> bool {
         || line == "No issues found"
 }
 
-/// Runs `osv-scanner scan source -r <root>` covering all lock files in the
-/// monorepo (Cargo.lock, package-lock.json, requirements.txt, *.csproj, …).
+/// What `osv-scanner`'s exit status means for this pass.
+///
+/// The statuses are distinct outcomes, not degrees of success, so they are
+/// read as codes rather than through `ExitStatus::success`. Upstream returns
+/// 1 for vulnerabilities and 128 when it parsed no package sources at all;
+/// collapsing the two reports an empty scan as a security finding.
+#[derive(Debug, PartialEq, Eq)]
+enum OsvOutcome {
+    /// Packages were scanned and none of them are vulnerable.
+    Clean,
+    /// At least one vulnerability was reported.
+    Vulnerable,
+    /// Nothing was scanned, so nothing was checked. Not a clean result.
+    NothingScanned,
+    /// The scanner itself failed; the payload is its status, absent when a
+    /// signal killed it.
+    Failed(Option<i32>),
+}
+
+/// Maps an `osv-scanner` exit status onto an [`OsvOutcome`].
+///
+/// Only the three documented statuses are given meaning. Anything else is a
+/// failure of the scanner rather than a verdict about the tree, so a future
+/// status cannot silently read as a pass.
+fn classify_osv_status(code: Option<i32>) -> OsvOutcome {
+    match code {
+        Some(0) => OsvOutcome::Clean,
+        Some(1) => OsvOutcome::Vulnerable,
+        Some(128) => OsvOutcome::NothingScanned,
+        other => OsvOutcome::Failed(other),
+    }
+}
+
+/// Runs `osv-scanner scan source -r <root>` over the lock files it can parse
+/// (Cargo.lock, package-lock.json, uv.lock, requirements.txt, …).
+///
+/// A manifest is not a lock file: a tree holding only `*.csproj`, with no
+/// `packages.lock.json` beside it, yields no package sources and so is not
+/// covered by this pass.
 fn run_osv_scanner(root: &Path, args: &AuditArgs, failures: &mut Vec<String>) {
     header("OSV Scanner (cross-ecosystem)");
 
@@ -162,7 +198,7 @@ fn run_osv_scanner(root: &Path, args: &AuditArgs, failures: &mut Vec<String>) {
         .stderr(Stdio::null())
         .spawn();
 
-    let success = match child {
+    let outcome = match child {
         Err(e) => {
             println!("  ❌ Failed to run: {e}");
             failures.push(format!("osv-scanner (exec: {e})"));
@@ -178,15 +214,41 @@ fn run_osv_scanner(root: &Path, args: &AuditArgs, failures: &mut Vec<String>) {
                     }
                 }
             }
-            child.wait().is_ok_and(|s| s.success())
+            match child.wait() {
+                Ok(status) => classify_osv_status(status.code()),
+                Err(e) => {
+                    println!("  ❌ Could not read scanner status: {e}");
+                    failures.push(format!("osv-scanner (wait: {e})"));
+                    return;
+                }
+            }
         }
     };
 
-    if success {
-        println!("  ✅ No vulnerabilities found.");
-    } else {
-        println!("  ❌ Vulnerabilities detected.");
-        failures.push("osv-scanner".to_string());
+    match outcome {
+        OsvOutcome::Clean => println!("  ✅ No vulnerabilities found."),
+        OsvOutcome::Vulnerable => {
+            println!("  ❌ Vulnerabilities detected.");
+            failures.push("osv-scanner".to_string());
+        }
+        OsvOutcome::NothingScanned => {
+            // Deliberately not a failure, and deliberately not reported as a
+            // pass either: a tree with nothing to scan would otherwise be
+            // unable to commit at all, while calling it clean would claim a
+            // guarantee this pass never made.
+            println!("  ⚠️  No package sources found — nothing was scanned.");
+            println!("      This is not a clean result. Dependencies here are");
+            println!("      uncovered until a lock file the scanner reads is");
+            println!("      committed (for NuGet: packages.lock.json, via");
+            println!("      `dotnet restore --use-lock-file`).");
+        }
+        OsvOutcome::Failed(code) => {
+            match code {
+                Some(c) => println!("  ❌ osv-scanner failed (exit {c})."),
+                None => println!("  ❌ osv-scanner was killed by a signal."),
+            }
+            failures.push("osv-scanner".to_string());
+        }
     }
 }
 
@@ -439,6 +501,52 @@ mod tests {
     #[test]
     fn osv_noise_no_issues() {
         assert!(is_osv_noise("No issues found"));
+    }
+
+    #[test]
+    fn clean_status_is_clean() {
+        assert_eq!(classify_osv_status(Some(0)), OsvOutcome::Clean);
+    }
+
+    #[test]
+    fn vulnerabilities_status_is_vulnerable() {
+        assert_eq!(classify_osv_status(Some(1)), OsvOutcome::Vulnerable);
+    }
+
+    /// The regression this type exists for: 128 means the scanner parsed no
+    /// package sources, which previously reported as "Vulnerabilities
+    /// detected" and failed the pass for any tree without a readable lock
+    /// file.
+    #[test]
+    fn no_packages_status_is_not_a_vulnerability() {
+        assert_eq!(classify_osv_status(Some(128)), OsvOutcome::NothingScanned);
+    }
+
+    /// Nothing-scanned is distinct from clean, so a caller cannot report it
+    /// as a guarantee the tree is free of advisories.
+    #[test]
+    fn nothing_scanned_is_not_clean() {
+        assert_ne!(classify_osv_status(Some(128)), OsvOutcome::Clean);
+    }
+
+    #[test]
+    fn general_error_status_is_a_failure() {
+        assert_eq!(
+            classify_osv_status(Some(127)),
+            OsvOutcome::Failed(Some(127))
+        );
+    }
+
+    /// An unrecognised status must not read as a pass: if upstream adds one,
+    /// this pass fails loudly rather than reporting a clean tree.
+    #[test]
+    fn unknown_status_is_a_failure() {
+        assert_eq!(classify_osv_status(Some(42)), OsvOutcome::Failed(Some(42)));
+    }
+
+    #[test]
+    fn signal_death_is_a_failure() {
+        assert_eq!(classify_osv_status(None), OsvOutcome::Failed(None));
     }
 
     #[test]
