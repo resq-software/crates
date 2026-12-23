@@ -93,6 +93,37 @@ fn failed(out: &Output) -> bool {
     !out.status.success()
 }
 
+/// `diff.relative` makes git list staged paths from the current directory, so
+/// they no longer matched the index and a staged secret read as clean.
+#[test]
+fn a_staged_secret_is_found_from_a_subdirectory_whatever_diff_relative_says() {
+    for relative in ["false", "true"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let sub = root.join("sub");
+        std::fs::create_dir(&sub).expect("mkdir");
+        git(root, &["init", "-q"]);
+        git(root, &["config", "diff.relative", relative]);
+        std::fs::write(sub.join("a.txt"), "clean\n").expect("write");
+        git(root, &["add", "-A"]);
+        assert!(
+            scan(&sub, &["--staged"]).status.success(),
+            "a clean staged file failed with diff.relative={relative}"
+        );
+
+        std::fs::write(sub.join("a.txt"), format!("{}\n", fake_token())).expect("write");
+        git(root, &["add", "-A"]);
+        // The index is what gets committed, so cleaning the copy on disk
+        // changes nothing.
+        std::fs::write(sub.join("a.txt"), "clean\n").expect("write");
+        assert_eq!(
+            scan(&sub, &["--staged"]).status.code(),
+            Some(1),
+            "staged secret missed with diff.relative={relative}"
+        );
+    }
+}
+
 #[test]
 fn a_history_finding_fails_the_scan() {
     let dir = repo();
