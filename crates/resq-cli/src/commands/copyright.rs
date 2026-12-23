@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 ResQ
+ * Copyright 2026 ResQ Systems, Inc.
  * SPDX-License-Identifier: Apache-2.0
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -20,6 +20,8 @@
 //! Checks and updates copyright headers in source files to ensure
 //! proper licensing and attribution.
 
+mod header;
+
 use anyhow::{Context, Result};
 use chrono::Datelike;
 use glob::glob;
@@ -29,6 +31,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use walkdir::WalkDir;
+
+use header::Located;
 
 // ── CLI Args ────────────────────────────────────────────────────────────────
 
@@ -181,15 +185,9 @@ fn get_license_template(license: &str, author: &str, year: &str) -> Result<Strin
 
 // ── Comment Styles ──────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum CommentKind {
-    Block,
-    Line,
-}
-
 #[derive(Debug)]
 struct CommentStyle {
-    kind: CommentKind,
+    /// Set for block comments, `None` for line comments.
     open: Option<&'static str>,
     line: &'static str,
     close: Option<&'static str>,
@@ -198,7 +196,6 @@ struct CommentStyle {
 impl CommentStyle {
     const fn block(open: &'static str, line: &'static str, close: &'static str) -> Self {
         Self {
-            kind: CommentKind::Block,
             open: Some(open),
             line,
             close: Some(close),
@@ -207,7 +204,6 @@ impl CommentStyle {
 
     const fn line(prefix: &'static str) -> Self {
         Self {
-            kind: CommentKind::Line,
             open: None,
             line: prefix,
             close: None,
@@ -234,11 +230,6 @@ fn get_comment_style(path: &Path, content: &str) -> Option<&'static CommentStyle
         if SKIP_FILENAMES.contains(&name) {
             return None;
         }
-    }
-
-    // Shebang lines always get hash-style comments
-    if content.starts_with("#!/") {
-        return Some(&HASH_LINE);
     }
 
     let ext = path
@@ -296,6 +287,9 @@ fn get_comment_style(path: &Path, content: &str) -> Option<&'static CommentStyle
             if HASH_FILENAMES
                 .iter()
                 .any(|&name| name.eq_ignore_ascii_case(filename))
+                // The extension decides first: a `.ts` file run by a shebang is
+                // still TypeScript, where a `#` comment does not parse.
+                || content.starts_with("#!/")
             {
                 Some(&HASH_LINE)
             } else {
@@ -307,48 +301,27 @@ fn get_comment_style(path: &Path, content: &str) -> Option<&'static CommentStyle
 
 // ── Header Construction ─────────────────────────────────────────────────────
 
-fn build_header(style: &CommentStyle, license_text: &str) -> String {
-    let lines: Vec<&str> = license_text.split('\n').collect();
-    let mut header = String::with_capacity(license_text.len() + lines.len() * 4 + 32);
-
-    match style.kind {
-        CommentKind::Block => {
-            if let Some(open) = style.open {
-                header.push_str(open);
-                header.push('\n');
-            }
-            for line in &lines {
-                if line.is_empty() {
-                    // Avoid trailing whitespace on blank comment lines
-                    header.push_str(style.line.trim_end());
-                } else {
-                    header.push_str(style.line);
-                    header.push(' ');
-                    header.push_str(line);
-                }
-                header.push('\n');
-            }
-            if let Some(close) = style.close {
-                header.push_str(close);
-                header.push('\n');
-            }
-            header.push('\n');
+/// The licence text with `prefix` before each line.
+fn license_lines(prefix: &str, license_text: &str) -> String {
+    let mut out = String::with_capacity(license_text.len() * 2);
+    for line in license_text.split('\n') {
+        // Avoid trailing whitespace on blank comment lines
+        if line.is_empty() {
+            out.push_str(prefix.trim_end());
+        } else {
+            out.push_str(prefix);
+            out.push(' ');
+            out.push_str(line);
         }
-        CommentKind::Line => {
-            for line in &lines {
-                if line.is_empty() {
-                    header.push_str(style.line.trim_end());
-                } else {
-                    header.push_str(style.line);
-                    header.push(' ');
-                    header.push_str(line);
-                }
-                header.push('\n');
-            }
-            header.push('\n');
-        }
+        out.push('\n');
     }
-    header
+    out
+}
+
+fn build_header(style: &CommentStyle, license_text: &str) -> String {
+    let open = style.open.map_or_default(|o| format!("{o}\n"));
+    let close = style.close.map_or_default(|c| format!("{c}\n"));
+    format!("{open}{}{close}\n", license_lines(style.line, license_text))
 }
 
 // ── Header Detection ────────────────────────────────────────────────────────
@@ -356,13 +329,8 @@ fn build_header(style: &CommentStyle, license_text: &str) -> String {
 /// Compiled regexes, initialized once.
 #[allow(clippy::expect_used)]
 static HEADER_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    Regex::new(r"(?i)copyright\s*(\(c\)\s*)?\d{4}|SPDX-License-Identifier:")
+    Regex::new(r"(?i)copyright\s*(?:(?:\(c\)|©)\s*)?\d{4}|SPDX-License-Identifier:")
         .expect("Static regex pattern is valid")
-});
-
-#[allow(clippy::expect_used)]
-static COMMENT_START_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    Regex::new(r"^\s*(#|--|//|;;)").expect("Static regex pattern is valid")
 });
 
 /// Check whether `content` contains a copyright header, anywhere in the file.
@@ -406,7 +374,8 @@ static GPL3_FP: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
 });
 #[allow(clippy::expect_used)]
 static BSD3_FP: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    Regex::new(r"(?i)Redistribution and use.*permitted|BSD.*3.*Clause")
+    // The licence text wraps between these words.
+    Regex::new(r"(?i)Redistribution and use[\s\S]{0,120}?permitted|BSD.*3.*Clause")
         .expect("Static regex pattern is valid")
 });
 
@@ -421,24 +390,22 @@ static SPDX_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
 /// boilerplate; legal-name periods (`Inc.`, `LLC.`) are preserved.
 #[allow(clippy::expect_used)]
 static AUTHOR_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    Regex::new(r"(?im)Copyright\s*(?:\([cC]\))?\s*\d{4}(?:\s*[-,]\s*\d{4})?\s*,?\s*([^\r\n]+)$")
-        .expect("Static regex pattern is valid")
+    Regex::new(concat!(
+        r"(?im)(?:Copyright\s*(?:\(c\)|©)?\s*\d{4}",
+        // The year is optional in an SPDX tag.
+        r"|SPDX-FileCopyrightText:\s*(?:Copyright\s*)?(?:\(c\)|©)?\s*(?:\d{4})?)",
+        r"(?:\s*[-,]\s*\d{4})?\s*,?\s*([^\r\n]+)$",
+    ))
+    .expect("Static regex pattern is valid")
 });
 
 /// Detect the author name in the existing header.
 /// Returns the trimmed author string, or `None` if no recognisable
 /// `Copyright YEAR <author>` line is found.
 ///
-/// Searches the whole file, matching [`has_header`] and
-/// [`detect_header_license`]. All three must use the same span or detection and
-/// classification disagree.
-///
-/// Scoping this to "from wherever `has_header` matched" was considered and is a
-/// behavioural no-op: `HEADER_RE` matches everything `AUTHOR_RE` matches (plus
-/// `SPDX-License-Identifier:`), so its first match is always at or before
-/// `AUTHOR_RE`'s and slicing from it can never exclude that match. Genuinely
-/// confining the author to the header's own comment block is a larger change
-/// than a start offset, and is not attempted here.
+/// Takes the text to search, not necessarily a whole file: the caller passes the
+/// header's own text when [`header::locate`] finds one, and the same text to
+/// [`detect_header_license`].
 fn detect_header_author(content: &str) -> Option<String> {
     let caps = AUTHOR_RE.captures(content)?;
     let raw = caps.get(1)?.as_str().trim();
@@ -507,11 +474,10 @@ static LEGAL_SUFFIXES: &[&str] = &["inc", "corp", "ltd", "co", "llc", "plc", "gm
 /// Detect which license the existing header uses.
 /// Returns a SPDX-style identifier or `None` if unrecognised.
 ///
-/// Scans the whole file, matching [`has_header`] and [`detect_header_author`].
-/// All three must use the same span or detection and classification disagree.
-fn detect_header_license(content: &str) -> Option<&'static str> {
-    let head = content;
-
+/// Searches whatever text it is given. For a file with a header at the top that
+/// must be the header alone: a test string further down that names another
+/// licence says nothing about this file.
+fn detect_header_license(head: &str) -> Option<&'static str> {
     // Prefer an explicit SPDX tag if present.
     if let Some(caps) = SPDX_RE.captures(head) {
         let id = caps.get(1).map_or("", |m| m.as_str());
@@ -631,98 +597,6 @@ fn replace_license_mentions(content: &str, from: &str, to: &str) -> Result<Strin
     }
 
     Ok(out)
-}
-
-fn strip_existing_header(content: &str) -> String {
-    let (shebang, rest) = split_shebang(content);
-
-    // Try block-comment stripping first
-    if let Some(stripped) = try_strip_block_header(rest) {
-        return join_shebang(shebang, &stripped);
-    }
-
-    // Try line-comment stripping
-    let lines: Vec<&str> = rest.lines().collect();
-    let end_idx = find_line_header_end_index(&lines);
-    if let Some(idx) = end_idx {
-        let stripped = lines[(idx + 1)..]
-            .join("\n")
-            .trim_start_matches(['\r', '\n'])
-            .to_string();
-        return join_shebang(shebang, &stripped);
-    }
-
-    content.to_string()
-}
-
-/// Split optional shebang from rest of file content.
-fn split_shebang(content: &str) -> (Option<&str>, &str) {
-    if content.starts_with("#!") {
-        content.find('\n').map_or((Some(content), ""), |newline| {
-            let shebang = &content[..newline];
-            let rest = content[newline + 1..].trim_start_matches(['\r', '\n']);
-            (Some(shebang), rest)
-        })
-    } else {
-        (None, content)
-    }
-}
-
-fn join_shebang(shebang: Option<&str>, body: &str) -> String {
-    shebang.map_or_else(|| body.to_string(), |s| format!("{s}\n{body}"))
-}
-
-fn try_strip_block_header(content: &str) -> Option<String> {
-    // C-style block comments: /* ... */
-    #[allow(clippy::expect_used)]
-    static BLOCK_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-        Regex::new(r"^\s*/\*[\s\S]*?\*/\s*").expect("Static regex pattern is valid")
-    });
-    // XML-style comments: <!-- ... -->
-    #[allow(clippy::expect_used)]
-    static XML_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-        Regex::new(r"^\s*<!--[\s\S]*?-->\s*").expect("Static regex pattern is valid")
-    });
-
-    for re in [&*BLOCK_RE, &*XML_RE] {
-        if let Some(mat) = re.find(content) {
-            if HEADER_RE.is_match(mat.as_str()) {
-                return Some(
-                    content[mat.end()..]
-                        .trim_start_matches(['\r', '\n'])
-                        .to_string(),
-                );
-            }
-        }
-    }
-    None
-}
-
-fn find_line_header_end_index(lines: &[&str]) -> Option<usize> {
-    let mut header_end: Option<usize> = None;
-    let mut in_header = false;
-    let max_lines = 30.min(lines.len());
-
-    for (i, line) in lines.iter().enumerate().take(max_lines) {
-        if COMMENT_START_RE.is_match(line) {
-            if HEADER_RE.is_match(line) {
-                in_header = true;
-            }
-            if in_header {
-                header_end = Some(i);
-            }
-        } else if line.trim().is_empty() && in_header {
-            header_end = Some(i);
-        } else {
-            break;
-        }
-    }
-
-    if in_header {
-        header_end
-    } else {
-        None
-    }
 }
 
 // ── Binary Detection ────────────────────────────────────────────────────────
@@ -979,20 +853,30 @@ fn process_file(
     };
 
     let already_has_header = has_header(&content);
-    let detected_license = if already_has_header {
-        detect_header_license(&content)
-    } else {
-        None
+    let located = header::locate(&content);
+    // Text further down says nothing about this file's own licence or holder,
+    // so it is only consulted when there is no header at the top.
+    let header_text = match &located {
+        Located::Found(header) => header.text.as_str(),
+        Located::Unclear { text, .. } => text,
+        Located::Absent => content.as_str(),
     };
-    let detected_author = if already_has_header {
-        detect_header_author(&content)
+    let (detected_license, detected_author) = if already_has_header {
+        (
+            detect_header_license(header_text),
+            detect_header_author(header_text),
+        )
     } else {
-        None
+        (None, None)
     };
     let is_license_mismatch =
         already_has_header && detected_license.is_some_and(|d| d != args.license);
-    let is_author_mismatch =
-        already_has_header && detected_author.as_deref().is_some_and(|a| a != args.author);
+    // A header may name several holders. Ours being one of them is enough.
+    let names_author = !matches!(located, Located::Absent)
+        && header::holders(header_text).any(|holder| holder == args.author);
+    let is_author_mismatch = already_has_header
+        && !names_author
+        && detected_author.as_deref().is_some_and(|a| a != args.author);
     let is_mismatch = is_license_mismatch || is_author_mismatch;
 
     // --check mode: report missing *and* mismatched headers.
@@ -1087,26 +971,43 @@ fn process_file(
         return Ok(());
     }
 
-    // Strip old header when replacing.
-    let base = if already_has_header {
-        strip_existing_header(&content)
-    } else {
-        content.clone()
-    };
-
     // Replace stale license-name mentions in the body when migrating.
-    let base = if let Some(old_license) = detected_license {
-        if old_license == args.license {
-            base
-        } else {
-            replace_license_mentions(&base, old_license, &args.license)?
-        }
-    } else {
-        base
+    let migrate = |text: &str| match detected_license {
+        Some(old) if old != args.license => replace_license_mentions(text, old, &args.license),
+        _ => Ok(text.to_string()),
     };
-
-    let header = build_header(style, license_body);
-    let new_content = prepend_header(&base, &header);
+    let new_content = match &located {
+        Located::Unclear { reason, .. } => {
+            println!(
+                "Refusing to rewrite (cannot tell where the header ends, {reason}): {}",
+                path.display()
+            );
+            stats.skipped += 1;
+            return Ok(());
+        }
+        Located::Found(header) if relicense_requested && header.unknown_terms => {
+            println!(
+                "Refusing to rewrite (licence text below the header is not recognised): {}",
+                path.display()
+            );
+            stats.skipped += 1;
+            return Ok(());
+        }
+        Located::Found(header) => {
+            let new_header = header.render(style, license_body);
+            let new_header = if content.contains("\r\n") {
+                new_header.replace('\n', "\r\n")
+            } else {
+                new_header
+            };
+            format!(
+                "{}{new_header}{}",
+                migrate(header.before)?,
+                migrate(header.after)?
+            )
+        }
+        Located::Absent => prepend_header(&migrate(&content)?, &build_header(style, license_body)),
+    };
 
     if args.dry_run {
         if is_mismatch {
@@ -1148,17 +1049,14 @@ fn process_file(
     Ok(())
 }
 
-/// Prepend header, preserving any shebang line at position 0.
+/// Prepend header, below whatever has to stay at the top of the file.
 fn prepend_header(content: &str, header: &str) -> String {
-    if content.starts_with("#!") {
-        let (shebang, rest) = split_shebang(content);
-        match shebang {
-            Some(s) => format!("{s}\n\n{header}{rest}"),
-            None => format!("{header}{content}"),
-        }
-    } else {
-        format!("{header}{content}")
+    let (top, rest) = content.split_at(header::insertion_point(content));
+    if header::shebang_len(content) == 0 {
+        return format!("{top}{header}{rest}");
     }
+    let rest = rest.trim_start_matches(['\r', '\n']);
+    format!("{}\n\n{header}{rest}", top.trim_end())
 }
 
 // ── Entry Point ─────────────────────────────────────────────────────────────
@@ -1369,10 +1267,14 @@ mod tests {
     }
 
     #[test]
-    fn test_strip_existing_block_header() {
-        let content = "/** Copyright (c) 2023 Old */\nfn main() {}";
-        let stripped = strip_existing_header(content);
-        assert_eq!(stripped.trim(), "fn main() {}");
+    fn a_one_line_block_header_is_located_without_its_markers() {
+        let Located::Found(header) = header::locate("/** Copyright (c) 2023 Old */\nfn main() {}")
+        else {
+            panic!("header not found");
+        };
+        assert_eq!(header.before, "");
+        assert_eq!(header.text, "Copyright (c) 2023 Old");
+        assert_eq!(header.after, "fn main() {}");
     }
 
     #[test]
@@ -1381,24 +1283,18 @@ mod tests {
         let py_path = Path::new("script.py");
         let html_path = Path::new("index.html");
 
-        assert_eq!(
-            get_comment_style(rs_path, "fn main()")
-                .expect("Should return comment style for .rs")
-                .kind,
-            CommentKind::Block
-        );
-        assert_eq!(
-            get_comment_style(py_path, "import os")
-                .expect("Should return comment style for .py")
-                .kind,
-            CommentKind::Line
-        );
-        assert_eq!(
-            get_comment_style(html_path, "<html>")
-                .expect("Should return comment style for .html")
-                .kind,
-            CommentKind::Block
-        );
+        assert!(get_comment_style(rs_path, "fn main()")
+            .expect("Should return comment style for .rs")
+            .open
+            .is_some());
+        assert!(get_comment_style(py_path, "import os")
+            .expect("Should return comment style for .py")
+            .open
+            .is_none());
+        assert!(get_comment_style(html_path, "<html>")
+            .expect("Should return comment style for .html")
+            .open
+            .is_some());
     }
 
     #[test]
