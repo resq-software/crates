@@ -1,6 +1,5 @@
 /*
- * Copyright 2026 ResQ
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright 2026 ResQ Systems, Inc.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,7 +20,8 @@
 // and other shared functionality.
 
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Markers that indicate the root of the project
 const ROOT_MARKERS: &[&str] = &[
@@ -49,11 +49,70 @@ pub fn find_project_root() -> PathBuf {
     cwd
 }
 
+/// `--diff-filter` for every staged path whose content a check must read:
+/// added, copied, modified, renamed and type-changed. An edited rename has
+/// status `R`, so a filter without it drops the file from every check.
+pub(crate) const STAGED_CONTENT: &[&str] = &["--diff-filter=ACMRT"];
+
+/// Staged paths relative to the repository root, or `None` when git fails.
+///
+/// `-z` keeps a non-ASCII name as it is; without it git quotes the name and
+/// the path no longer matches the file. `filter` holds the `--diff-filter`
+/// and rename-detection flags.
+pub(crate) fn staged_paths(dir: &Path, filter: &[&str]) -> Option<Vec<String>> {
+    let output = Command::new("git")
+        .args(["diff", "--cached", "--name-only", "-z"])
+        .args(filter)
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    output.status.success().then(|| {
+        String::from_utf8_lossy(&output.stdout)
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(String::from)
+            .collect()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn staged_paths_see_an_edited_rename_and_a_non_ascii_name() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = tempdir()?;
+        let root = dir.path();
+        test_git::init(root)?;
+        fs::write(root.join("old.txt"), test_git::body())?;
+        test_git::run(root, &["add", "--", "old.txt"])?;
+        test_git::run(root, &["commit", "-q", "-m", "seed"])?;
+        test_git::run(root, &["mv", "old.txt", "new.txt"])?;
+        fs::write(root.join("new.txt"), format!("{}added\n", test_git::body()))?;
+        fs::write(root.join("é.txt"), "x\n")?;
+        test_git::run(root, &["add", "--", "new.txt", "é.txt"])?;
+
+        let seen = staged_paths(root, STAGED_CONTENT).unwrap_or_default();
+        assert!(
+            seen.iter().any(|p| p == "new.txt"),
+            "edited rename missing: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|p| p == "é.txt"),
+            "non-ASCII name missing: {seen:?}"
+        );
+        let without_renames = staged_paths(root, &["--diff-filter=ACM"]).unwrap_or_default();
+        assert!(
+            !without_renames.iter().any(|p| p == "new.txt"),
+            "the rename was not detected, so this test proves nothing"
+        );
+        Ok(())
+    }
 
     #[test]
     fn test_find_project_root() -> anyhow::Result<()> {
@@ -80,5 +139,56 @@ mod tests {
 
         assert_eq!(found_root.canonicalize()?, root.canonicalize()?);
         Ok(())
+    }
+}
+
+/// Git helpers for tests that build a throwaway repository.
+#[cfg(test)]
+pub(crate) mod test_git {
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    /// Whether git variables inherited from a running hook would point git at
+    /// the repository being committed instead of the test's own.
+    pub(crate) fn runs_under_a_git_hook() -> bool {
+        ["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"]
+            .iter()
+            .any(|var| std::env::var_os(var).is_some())
+    }
+
+    /// Runs git in `dir` without signing and with a fixed identity. A new
+    /// repository has only inactive sample hooks.
+    pub(crate) fn run(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
+        let status = Command::new("git")
+            .args(["-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        anyhow::ensure!(status.success(), "git {args:?} failed");
+        Ok(())
+    }
+
+    /// A new repository that detects renames whatever the global config says.
+    pub(crate) fn init(dir: &Path) -> anyhow::Result<()> {
+        run(dir, &["init", "-q"])?;
+        run(dir, &["config", "diff.renames", "true"])
+    }
+
+    /// Twelve lines, so a rename with one more line is still detected as one.
+    pub(crate) fn body() -> String {
+        (1..=12).fold(String::new(), |mut body, n| {
+            body.push_str("line ");
+            body.push_str(&n.to_string());
+            body.push('\n');
+            body
+        })
     }
 }

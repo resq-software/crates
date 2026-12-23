@@ -1,6 +1,5 @@
 /*
- * Copyright 2026 ResQ
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright 2026 ResQ Systems, Inc.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -31,6 +30,7 @@ use ratatui::{
     Frame,
 };
 use resq_tui::{self as tui, Theme};
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -482,23 +482,17 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
 
 // ── Logic Helpers ────────────────────────────────────────────────────────────
 
-/// Staged additions, copies and modifications, optionally narrowed by extension.
+/// Staged additions, copies, modifications, renames and type changes, optionally
+/// narrowed by extension.
 ///
 /// An empty `exts` means every staged file, for a step that decides per file what
 /// it can handle rather than being told in advance.
 fn staged_files(exts: &[&str]) -> Vec<String> {
-    let output = Command::new("git")
-        .args(["diff", "--cached", "--name-only", "--diff-filter=ACM"])
-        .output();
-    let Ok(output) = output else { return vec![] };
-    if !output.status.success() {
-        return vec![];
-    }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
+    crate::utils::staged_paths(Path::new("."), crate::utils::STAGED_CONTENT)
+        .unwrap_or_default()
+        .into_iter()
         .filter(|f| exts.is_empty() || exts.iter().any(|ext| f.ends_with(ext)))
         .filter(|f| !is_vendored(f))
-        .map(String::from)
         .collect()
 }
 
@@ -522,6 +516,92 @@ fn restage(files: &[String]) {
             .args(files)
             .status();
     }
+}
+
+/// Whether the hook runs on git's temporary index for a path-limited commit
+/// (`git commit -- <path>` or `-o`). Git names that index `next-index-<pid>.lock`;
+/// a plain, `-a` or `-i` commit uses the real index or its lock.
+fn is_path_limited_commit(index_file: Option<&OsStr>) -> bool {
+    index_file
+        .and_then(|file| Path::new(file).file_name())
+        .is_some_and(|name| name.to_string_lossy().starts_with("next-index"))
+}
+
+/// The paths in `files` that also have unstaged changes, or `None` when git
+/// cannot tell.
+fn partly_staged(root: &Path, files: &[String]) -> Option<Vec<String>> {
+    if files.is_empty() {
+        return Some(vec![]);
+    }
+    let output = Command::new("git")
+        .args(["diff", "--name-only", "-z", "--"])
+        .args(files)
+        .current_dir(root)
+        .output()
+        .ok()?;
+    output.status.success().then(|| {
+        String::from_utf8_lossy(&output.stdout)
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(String::from)
+            .collect()
+    })
+}
+
+/// A write step re-adds whole files after rewriting them. On a partly staged
+/// file that sweeps the unstaged changes into the commit. On a path-limited
+/// commit it updates only git's temporary index, so the real index keeps the
+/// unformatted copy. Either way the step refuses before it writes anything.
+fn refuse_restage(root: &Path, files: &[String], index_file: Option<&OsStr>) -> Option<StepResult> {
+    if files.is_empty() {
+        return None;
+    }
+    if is_path_limited_commit(index_file) {
+        return Some(StepResult {
+            status: StepStatus::Fail,
+            detail: Some("path-limited commit".into()),
+            sub_lines: vec!["git add the files, then run git commit without paths.".into()],
+        });
+    }
+    let partly = match partly_staged(root, files) {
+        Some(partly) if partly.is_empty() => return None,
+        Some(partly) => partly,
+        None => {
+            return Some(StepResult {
+                status: StepStatus::Fail,
+                detail: Some("could not check for partly staged files".into()),
+                sub_lines: vec![],
+            })
+        }
+    };
+    // The advice goes last: the dashboard shows only the last three lines.
+    let mut sub_lines: Vec<String> = partly
+        .iter()
+        .map(|f| format!("partly staged: {f}"))
+        .collect();
+    sub_lines.push(
+        "Stage the whole file, or set the rest aside (git stash push --keep-index), then commit again."
+            .to_string(),
+    );
+    Some(StepResult {
+        status: StepStatus::Fail,
+        detail: Some(format!("{} partly staged file(s)", partly.len())),
+        sub_lines,
+    })
+}
+
+/// What plain mode prints under a failed step: its reason and detail lines,
+/// as the dashboard shows them. Without them a refusal reads only
+/// "❌ Copyright", with nothing to act on.
+fn failure_lines(res: &StepResult) -> Vec<String> {
+    if res.status != StepStatus::Fail {
+        return vec![];
+    }
+    res.detail
+        .iter()
+        .map(|detail| format!("       {detail}"))
+        .chain(res.sub_lines.iter().map(|sub| format!("       └─ {sub}")))
+        .collect()
 }
 
 #[allow(dead_code)]
@@ -626,6 +706,11 @@ fn step_copyright(root: &Path) -> StepResult {
             sub_lines: vec![],
         };
     }
+    if let Some(refused) =
+        refuse_restage(root, &files, std::env::var_os("GIT_INDEX_FILE").as_deref())
+    {
+        return refused;
+    }
     let exe = self_exe();
     let ok = Command::new(&exe)
         .arg("copyright")
@@ -668,19 +753,19 @@ fn step_copyright(root: &Path) -> StepResult {
 }
 
 fn step_large_files(max_size: u64) -> StepResult {
-    let output = Command::new("git")
-        .args(["diff", "--cached", "--name-only", "--diff-filter=ACM"])
-        .output();
-    let Ok(output) = output else {
+    // `-M100%` keeps only exact moves as renames, which the filter leaves out:
+    // a file that was only moved is not newly flagged, but one moved and
+    // edited shows as an addition and is checked.
+    let Some(files) = crate::utils::staged_paths(Path::new("."), &["-M100%", "--diff-filter=ACMT"])
+    else {
         return StepResult {
             status: StepStatus::Skip,
             detail: None,
             sub_lines: vec![],
         };
     };
-    let files = String::from_utf8_lossy(&output.stdout);
     let mut large = Vec::new();
-    for f in files.lines() {
+    for f in &files {
         if let Ok(m) = std::fs::metadata(f) {
             if m.len() > max_size {
                 large.push(format!("{f} ({:.1} MiB)", m.len() as f64 / 1048576.0));
@@ -832,6 +917,11 @@ where
             detail: Some("no files".into()),
             sub_lines: vec![],
         };
+    }
+    if let Some(refused) =
+        refuse_restage(root, &files, std::env::var_os("GIT_INDEX_FILE").as_deref())
+    {
+        return refused;
     }
     match formatter(root, &files, false) {
         Ok(
@@ -1251,6 +1341,9 @@ fn run_plain(
             eprint!("  {}...", $name);
             let res = $fn;
             eprintln!("\r  {} {}", res.status.icon(), $name);
+            for line in failure_lines(&res) {
+                eprintln!("{line}");
+            }
             if res.status == StepStatus::Fail {
                 fail = true;
             }
@@ -1281,9 +1374,12 @@ fn run_plain(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_step_list, changeset_outcome, is_vendored, step_changeset, App, ChangesetResponse,
-        StepMsg, StepStatus,
+        build_step_list, changeset_outcome, failure_lines, is_path_limited_commit, is_vendored,
+        partly_staged, refuse_restage, step_changeset, App, ChangesetResponse, StepMsg, StepResult,
+        StepStatus,
     };
+    use crate::utils::test_git;
+    use std::ffi::OsStr;
     use std::path::Path;
     use std::process::Command;
     use std::time::Duration;
@@ -1387,6 +1483,85 @@ mod tests {
     fn changeset_step_is_skipped_when_no_bump_is_wanted() {
         let res = step_changeset(Path::new("."), &ChangesetResponse::None, "");
         assert_eq!(res.status, StepStatus::Skip);
+    }
+
+    #[test]
+    fn a_partly_staged_file_is_refused_before_any_write() -> anyhow::Result<()> {
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        test_git::init(root)?;
+        for name in ["partly.txt", "whole.txt"] {
+            std::fs::write(root.join(name), "staged\n")?;
+        }
+        test_git::run(root, &["add", "--", "partly.txt", "whole.txt"])?;
+        std::fs::write(root.join("partly.txt"), "staged\nnot staged\n")?;
+        let staged = vec!["partly.txt".to_string(), "whole.txt".to_string()];
+
+        assert_eq!(
+            partly_staged(root, &staged),
+            Some(vec!["partly.txt".to_string()])
+        );
+        let Some(refused) = refuse_restage(root, &staged, None) else {
+            anyhow::bail!("a partly staged file was not refused");
+        };
+        assert!(matches!(refused.status, StepStatus::Fail));
+        assert!(refused
+            .sub_lines
+            .iter()
+            .any(|l| l == "partly staged: partly.txt"));
+        // The dashboard shows the last three lines, so the advice goes last.
+        assert!(refused
+            .sub_lines
+            .last()
+            .is_some_and(|l| l.contains("git stash push --keep-index")));
+        assert!(refuse_restage(root, &["whole.txt".to_string()], None).is_none());
+        assert!(refuse_restage(root, &[], None).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_path_limited_commit_is_refused_before_any_write() {
+        let partial = OsStr::new("/repo/.git/next-index-4242.lock");
+        let Some(refused) = refuse_restage(Path::new("."), &["a.rs".to_string()], Some(partial))
+        else {
+            panic!("a path-limited commit was not refused");
+        };
+        assert!(matches!(refused.status, StepStatus::Fail));
+        assert_eq!(refused.detail.as_deref(), Some("path-limited commit"));
+        assert!(refuse_restage(Path::new("."), &[], Some(partial)).is_none());
+    }
+
+    #[test]
+    fn plain_mode_prints_why_a_step_failed() {
+        let failed = StepResult {
+            status: StepStatus::Fail,
+            detail: Some("path-limited commit".into()),
+            sub_lines: vec!["git add the files, then run git commit without paths.".into()],
+        };
+        let lines = failure_lines(&failed);
+        assert!(lines.iter().any(|l| l.contains("path-limited commit")));
+        assert!(lines.iter().any(|l| l.contains("git add the files")));
+        let passed = StepResult {
+            status: StepStatus::Pass,
+            detail: Some("not shown".into()),
+            sub_lines: vec!["not shown".into()],
+        };
+        assert_eq!(failure_lines(&passed), Vec::<String>::new());
+    }
+
+    #[test]
+    fn only_the_temporary_partial_index_counts_as_path_limited() {
+        assert!(is_path_limited_commit(Some(OsStr::new(
+            "/r/.git/next-index-1.lock"
+        ))));
+        assert!(!is_path_limited_commit(Some(OsStr::new(
+            "/r/.git/index.lock"
+        ))));
+        assert!(!is_path_limited_commit(Some(OsStr::new(".git/index"))));
+        assert!(!is_path_limited_commit(None));
     }
 
     #[test]

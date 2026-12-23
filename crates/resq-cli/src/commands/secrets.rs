@@ -680,13 +680,17 @@ fn is_generated_hex(line: &str, rel_path: &str, matched: &str) -> bool {
 // ── Git File Collection ───────────────────────────────────────────────────────
 
 fn get_git_files(root: &Path, staged: bool) -> Vec<PathBuf> {
-    let args = if staged {
-        vec!["diff", "--cached", "--name-only", "--diff-filter=ACM"]
-    } else {
-        vec!["ls-files", "--cached", "--others", "--exclude-standard"]
-    };
+    if staged {
+        return crate::utils::staged_paths(root, crate::utils::STAGED_CONTENT)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|l| root.join(l))
+            .filter(|p| p.is_file())
+            .collect();
+    }
+    let args = ["ls-files", "--cached", "--others", "--exclude-standard"];
 
-    let output = Command::new("git").args(&args).current_dir(root).output();
+    let output = Command::new("git").args(args).current_dir(root).output();
 
     match output {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
@@ -701,7 +705,8 @@ fn get_git_files(root: &Path, staged: bool) -> Vec<PathBuf> {
 /// Collect (`commit_hash`, `addition_lines`) pairs from git log -p for history scanning.
 fn get_history_diffs(root: &Path, since: Option<&str>) -> Vec<(String, Vec<String>)> {
     let mut cmd = Command::new("git");
-    cmd.args(["log", "--all", "--format=%H", "-p", "--diff-filter=ACM"]);
+    // `R`: a rename that also edits the file adds lines too.
+    cmd.args(["log", "--all", "--format=%H", "-p", "--diff-filter=ACMR"]);
     if let Some(s) = since {
         cmd.arg(format!("--since={s}"));
     }
@@ -1083,6 +1088,63 @@ fn redact_line(line: &str) -> String {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    // ── Renamed files ─────────────────────────────────────────────────────────
+
+    #[test]
+    fn staged_scan_sees_an_edited_rename() -> anyhow::Result<()> {
+        use crate::utils::test_git;
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        test_git::init(root)?;
+        std::fs::write(root.join("old.txt"), test_git::body())?;
+        test_git::run(root, &["add", "--", "old.txt"])?;
+        test_git::run(root, &["commit", "-q", "-m", "seed"])?;
+        test_git::run(root, &["mv", "old.txt", "new.txt"])?;
+        std::fs::write(root.join("new.txt"), format!("{}added\n", test_git::body()))?;
+        test_git::run(root, &["add", "--", "new.txt"])?;
+
+        let files = get_git_files(root, true);
+        assert!(
+            files.iter().any(|p| p.ends_with("new.txt")),
+            "edited rename not scanned: {files:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn history_scan_sees_lines_added_in_an_edited_rename() -> anyhow::Result<()> {
+        use crate::utils::test_git;
+        if test_git::runs_under_a_git_hook() {
+            return Ok(());
+        }
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        test_git::init(root)?;
+        std::fs::write(root.join("old.txt"), test_git::body())?;
+        test_git::run(root, &["add", "--", "old.txt"])?;
+        test_git::run(root, &["commit", "-q", "-m", "seed"])?;
+        test_git::run(root, &["mv", "old.txt", "new.txt"])?;
+        std::fs::write(
+            root.join("new.txt"),
+            format!("{}added in the rename\n", test_git::body()),
+        )?;
+        test_git::run(root, &["add", "--", "new.txt"])?;
+        test_git::run(root, &["commit", "-q", "-m", "move"])?;
+
+        let added: Vec<String> = get_history_diffs(root, None)
+            .into_iter()
+            .flat_map(|(_, lines)| lines)
+            .collect();
+        assert!(
+            added.iter().any(|l| l == "added in the rename"),
+            "line added in the rename not scanned: {added:?}"
+        );
+        Ok(())
+    }
 
     // ── charset_entropy ───────────────────────────────────────────────────────
 
