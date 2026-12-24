@@ -43,13 +43,13 @@ pub struct SecretsArgs {
     #[arg(long, default_value_t = true)]
     pub git_only: bool,
 
-    /// Report progress, and a redacted excerpt of each history finding.
+    /// Report progress, and a redacted excerpt of each finding.
     ///
     /// Never the raw match. `Finding::content` is passed through `redact_line`
     /// where it is captured, so what reaches a terminal or a CI log is a prefix
     /// and suffix around `...REDACTED...`. A line of 20 characters or fewer is
-    /// too short to redact usefully and is printed as-is, so this is an excerpt
-    /// of a *matching line*, not a guarantee about the secret inside it.
+    /// hidden whole. On a longer line the prefix or suffix can still show a few
+    /// characters of the secret.
     ///
     /// Short form only, and carrying its own arg id. The root `Cli` declares a
     /// `global = true` `--verbose` counter, and clap identifies arguments by id:
@@ -1334,21 +1334,26 @@ pub async fn run(args: SecretsArgs) -> Result<()> {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+/// An excerpt of `line` that is safe enough to print. A short line is hidden
+/// whole, because the few characters around the gap could be most of the secret.
 fn redact_line(line: &str) -> String {
+    const HIDDEN: &str = "...REDACTED...";
+    const MAX_HIDDEN_WHOLE: usize = 20;
+
     let trimmed = line.trim();
     // Measure and slice by chars, never bytes: a matched line can contain
     // arbitrary UTF-8 (a trailing `€`, CJK, emoji), and byte-offset slicing at a
     // multibyte boundary panics inside the parallel scan. For ASCII input (the
     // common case) char count equals byte length, so behaviour is unchanged.
     let char_count = trimmed.chars().count();
-    if char_count <= 20 {
-        return trimmed.to_string();
+    if char_count <= MAX_HIDDEN_WHOLE {
+        return HIDDEN.to_string();
     }
     let visible_prefix = 10.min(char_count / 4);
     let visible_suffix = 6.min(char_count / 6);
     let prefix: String = trimmed.chars().take(visible_prefix).collect();
     let suffix: String = trimmed.chars().skip(char_count - visible_suffix).collect();
-    format!("{prefix}...REDACTED...{suffix}")
+    format!("{prefix}{HIDDEN}{suffix}")
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -2156,8 +2161,14 @@ mod tests {
     // ── redact_line ──────────────────────────────────────────────────────────
 
     #[test]
-    fn redact_short_line_unchanged() {
-        assert_eq!(redact_line("short"), "short");
+    fn redact_short_line_hides_all_of_it() {
+        // Any excerpt of a line this short could be most of the secret.
+        let twenty = "pw=abcdefghijklmnopq";
+        assert_eq!(twenty.chars().count(), 20);
+        for line in ["short", "  key=hunter2  ", twenty] {
+            assert_eq!(redact_line(line), "...REDACTED...", "{line}");
+        }
+        assert!(redact_line("pw=abcdefghijklmnopqr").starts_with("pw=ab..."));
     }
 
     #[test]
