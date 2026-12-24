@@ -80,7 +80,14 @@ impl App {
         }
     }
 
-    fn scan(&mut self) {
+    /// Rescan, returning the refusal text if the scan could not be trusted.
+    ///
+    /// The caller places it. At startup the refusal is the whole message, but
+    /// after a delete it has to be appended to the deletion summary: that
+    /// summary carries the removal count and any failed paths, and replacing it
+    /// would hide results for work that already happened.
+    #[must_use]
+    fn scan(&mut self) -> Option<String> {
         match collect_ignored(&self.root) {
             Ok(entries) => {
                 self.entries = entries;
@@ -89,6 +96,7 @@ impl App {
                 } else {
                     self.list_state.select(Some(0));
                 }
+                None
             }
             Err(err) => {
                 // Fail closed. With no authority on what is tracked there is no
@@ -96,11 +104,15 @@ impl App {
                 // to clean" is a quieter lie than an error.
                 self.entries.clear();
                 self.list_state.select(None);
-                self.status = Some((
-                    format!("Cannot determine what is safe to delete - {err}"),
-                    true,
-                ));
+                Some(format!("Cannot determine what is safe to delete - {err}"))
             }
+        }
+    }
+
+    /// Rescan and show the refusal on its own, for callers with nothing to keep.
+    fn scan_and_report(&mut self) {
+        if let Some(refusal) = self.scan() {
+            self.status = Some((refusal, true));
         }
     }
 
@@ -132,7 +144,15 @@ impl App {
                 true,
             )
         });
-        self.scan();
+        if let Some(refusal) = self.scan() {
+            // Keep the deletion summary; the rescan failing afterwards does not
+            // un-delete anything, and the counts are the part worth preserving.
+            let summary = self.status.take().map(|(msg, _)| msg);
+            self.status = Some(match summary {
+                Some(msg) => (format!("{msg} - but {refusal}"), true),
+                None => (refusal, true),
+            });
+        }
     }
 }
 
@@ -146,14 +166,74 @@ fn is_protected(path: &Path) -> bool {
     }
 }
 
+/// Environment variables that redirect git at a *different* repository. `-C`
+/// does not override them, so a scan run with these inherited would list another
+/// repository's ignored paths, which are then resolved against this root - and a
+/// file tracked here can be ignored there. Verified: with `GIT_DIR` and
+/// `GIT_WORK_TREE` pointing elsewhere, `git -C <root> ls-files` returned the
+/// other repository's entries.
+const GIT_REDIRECT_VARS: [&str; 8] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CEILING_DIRECTORIES",
+];
+
+/// `git ls-files` arguments that mean exactly "ignored and not tracked", which is
+/// the only set this tool may ever delete. `-z` keeps the output NUL-separated,
+/// so a newline inside a path cannot split one entry into two and have half of it
+/// resolve to a different file.
+const LS_IGNORED: [&str; 5] = [
+    "ls-files",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "-z",
+];
+
+/// Run `git` against `root` with any inherited repository redirection stripped.
+fn git_at(root: &Path, args: &[&str]) -> Result<std::process::Output> {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(root).args(args);
+    for var in GIT_REDIRECT_VARS {
+        cmd.env_remove(var);
+    }
+    cmd.output().context(
+        "could not run `git`, which resq-clean needs to tell tracked files from ignored ones",
+    )
+}
+
+/// Split git's NUL-separated output, refusing on any non-UTF-8 path.
+///
+/// Refusing rather than converting lossily: a mangled path names a different
+/// file, and this tool deletes the paths it is handed.
+fn split_nul_paths(stdout: &[u8]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    let mut bad = 0usize;
+    for raw in stdout.split(|b| *b == 0).filter(|s| !s.is_empty()) {
+        match std::str::from_utf8(raw) {
+            Ok(s) => out.push(s.to_owned()),
+            Err(_) => bad += 1,
+        }
+    }
+    if bad > 0 {
+        bail!("{bad} ignored path(s) are not valid UTF-8; refusing to act on a partial list");
+    }
+    Ok(out)
+}
+
 /// Ask git which paths under `root` are ignored *and* untracked.
 ///
 /// Delegating to git instead of matching `.gitignore` by hand is deliberate.
 /// The hand-rolled matcher this replaces had two defects, either of which could
 /// destroy committed work:
 ///
-/// * It never consulted the index, so a tracked file force-added over an ignore
-///   rule (`git add -f keep.log` against `*.log`) was offered for deletion.
+/// * It never consulted the index, so a file force-added over an ignore rule
+///   (`git add -f keep.log` against `*.log`) was offered for deletion.
 /// * It folded every nested `.gitignore` into one matcher rooted at the top of
 ///   the tree, so a single `.ruff_cache/.gitignore` holding `*` matched the
 ///   whole repository - ordinary tracked source included, and pre-selected.
@@ -163,27 +243,34 @@ fn is_protected(path: &Path) -> bool {
 /// --exclude-standard` is precisely "ignored and not tracked", which is the
 /// only set this tool may ever delete.
 ///
-/// Returns `Err` outside a repository, or when git cannot be run. That is the
-/// point: guessing is what produced the defects above.
+/// Returns `Err` outside a repository, when git cannot be run, or when git
+/// answers for a worktree that does not contain `root`. That is the point:
+/// guessing is what produced the defects above.
 fn collect_ignored(root: &Path) -> Result<Vec<Entry>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args([
-            "ls-files",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--directory",
-            // NUL-separated, so a newline inside a path cannot split one entry
-            // into two and have half of it resolve to something else.
-            "-z",
-        ])
-        .output()
-        .context(
-            "could not run `git`, which resq-clean needs to tell tracked files from ignored ones",
-        )?;
+    // Confirm git is answering for the worktree that actually contains `root`,
+    // not one inherited from the environment.
+    let top = git_at(root, &["rev-parse", "--show-toplevel"])?;
+    if !top.status.success() {
+        bail!(
+            "`git ls-files` failed in {}: {}",
+            root.display(),
+            String::from_utf8_lossy(&top.stderr).trim()
+        );
+    }
+    let toplevel = PathBuf::from(String::from_utf8_lossy(&top.stdout).trim().to_owned());
+    let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let canon_top = toplevel.canonicalize().unwrap_or_else(|_| toplevel.clone());
+    if !canon_root.starts_with(&canon_top) {
+        bail!(
+            "git reports worktree {} which does not contain {}; refusing",
+            canon_top.display(),
+            canon_root.display()
+        );
+    }
 
+    let mut args: Vec<&str> = LS_IGNORED.to_vec();
+    args.push("--directory");
+    let output = git_at(root, &args)?;
     if !output.status.success() {
         bail!(
             "`git ls-files` failed in {}: {}",
@@ -191,43 +278,71 @@ fn collect_ignored(root: &Path) -> Result<Vec<Entry>> {
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
+    let mut rel = split_nul_paths(&output.stdout)?;
 
-    let mut rel: Vec<String> = Vec::new();
-    let mut not_utf8 = 0usize;
-    for raw in output.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()) {
-        match std::str::from_utf8(raw) {
-            Ok(s) => rel.push(s.to_owned()),
-            // Refuse rather than convert lossily: a mangled path names a
-            // different file, and this tool deletes the paths it is handed.
-            Err(_) => not_utf8 += 1,
+    // When everything under `root` is ignored, `--directory` collapses the scan
+    // root itself to `./`. Joining that gives `root/.`, and deleting it empties
+    // the directory being scanned. The root is never a deletion target, so ask
+    // again without `--directory` and offer its ignored children instead - git
+    // is not required to list descendants alongside `./`.
+    if rel.iter().any(|r| is_root_entry(r)) {
+        let plain = git_at(root, &LS_IGNORED)?;
+        if !plain.status.success() {
+            bail!(
+                "`git ls-files` failed in {}: {}",
+                root.display(),
+                String::from_utf8_lossy(&plain.stderr).trim()
+            );
+        }
+        rel = split_nul_paths(&plain.stdout)?;
+    }
+
+    rel.sort();
+
+    // A directory may only be collapsed when nothing protected sits beneath it.
+    // git lists `sub/` *and* `sub/.env`, so suppressing descendants without this
+    // check would hide the `.env` from `is_protected` and let `remove_dir_all`
+    // take it - breaking the one guarantee this tool makes.
+    let mut unsafe_to_collapse: Vec<String> = Vec::new();
+    for r in &rel {
+        if is_protected(&root.join(r.trim_end_matches('/'))) {
+            for anc in ancestors_of(r) {
+                if !unsafe_to_collapse.contains(&anc) {
+                    unsafe_to_collapse.push(anc);
+                }
+            }
         }
     }
-    if not_utf8 > 0 {
-        bail!("{not_utf8} ignored path(s) are not valid UTF-8; refusing to act on a partial list");
-    }
 
-    // `--directory` reports a wholly-ignored directory *and* its contents. Keep
-    // only the topmost entry, so one directory is not listed, sized and removed
-    // several times over. Sorting first makes `a/` precede `a/b`, because a
-    // prefix sorts before the strings it is a prefix of.
-    rel.sort();
-    let mut dirs: Vec<String> = Vec::new();
     let mut entries = Vec::new();
+    // `rel` is sorted, so the descendants of a directory are contiguous and
+    // immediately follow it. Tracking the one accepted prefix keeps suppression
+    // linear; comparing against every directory seen so far made it quadratic.
+    let mut accepted_dir: Option<String> = None;
+
     for r in rel {
-        if dirs.iter().any(|d| r.starts_with(d.as_str())) {
+        if let Some(d) = &accepted_dir {
+            if r.starts_with(d.as_str()) {
+                continue;
+            }
+            accepted_dir = None;
+        }
+        if is_root_entry(&r) {
             continue;
         }
-        if r.ends_with('/') {
-            dirs.push(r.clone());
-        }
         let path = root.join(r.trim_end_matches('/'));
-        // Belt and braces: git does not report anything inside `.git`, and these
-        // paths are ignored-and-untracked by construction, but `.env` must never
-        // be offered whatever git says about it.
         if is_protected(&path) || path.components().any(|c| c.as_os_str() == ".git") {
             continue;
         }
-        let is_dir = path.is_dir();
+        let is_dir = r.ends_with('/');
+        if is_dir && unsafe_to_collapse.contains(&r) {
+            // Leave it uncollapsed; its children are judged individually below,
+            // and the protected one among them is skipped.
+            continue;
+        }
+        if is_dir {
+            accepted_dir = Some(r.clone());
+        }
         let size = if is_dir {
             get_dir_size(&path)
         } else {
@@ -242,6 +357,26 @@ fn collect_ignored(root: &Path) -> Result<Vec<Entry>> {
     }
     entries.sort_by_key(|e| std::cmp::Reverse(e.size));
     Ok(entries)
+}
+
+/// Whether git named the scan root itself rather than something beneath it.
+fn is_root_entry(rel: &str) -> bool {
+    matches!(rel, "./" | "." | "")
+}
+
+/// Every directory prefix of `rel`, each with a trailing slash, so they compare
+/// directly against the directory entries git reports.
+fn ancestors_of(rel: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut acc = String::new();
+    let trimmed = rel.trim_end_matches('/');
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    for part in &parts[..parts.len().saturating_sub(1)] {
+        acc.push_str(part);
+        acc.push('/');
+        out.push(acc.clone());
+    }
+    out
 }
 
 /// Remove the given entries, returning every failure instead of discarding it.
@@ -323,7 +458,7 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     let root = std::env::current_dir()?;
     let mut app = App::new(root, args.dry_run);
-    app.scan();
+    app.scan_and_report();
 
     let mut guard = terminal::init()?;
     terminal::run_loop(&mut guard, 100, &mut app)
@@ -455,6 +590,22 @@ mod tests {
         run_git(root, &["init", "-q"]);
         run_git(root, &["config", "user.email", "test@example.invalid"]);
         run_git(root, &["config", "user.name", "test"]);
+        // Isolate the fixture from whatever the developer has configured
+        // globally. Local config wins over global, so these two lines keep the
+        // suite deterministic:
+        //   * commit.gpgsign=true with no usable signer fails every commit here;
+        //   * a global excludes file holding, say, `*.log` would make fixtures
+        //     that expect no candidates find one.
+        // Production scans deliberately still honour the global excludes file -
+        // that is a real part of "what git considers ignored".
+        run_git(root, &["config", "commit.gpgsign", "false"]);
+        run_git(root, &["config", "tag.gpgsign", "false"]);
+        let empty = root.join(".git").join("empty-excludes");
+        fs::write(&empty, b"").expect("write excludes");
+        run_git(
+            root,
+            &["config", "core.excludesFile", &empty.display().to_string()],
+        );
     }
 
     fn run_git(root: &Path, args: &[&str]) {
@@ -564,7 +715,7 @@ mod tests {
     fn dry_run_deletes_nothing() {
         let dir = make_tree(&[(".gitignore", "build/\n"), ("build/artifact.bin", "data")]);
         let mut app = App::new(dir.path().to_path_buf(), true);
-        app.scan();
+        app.scan_and_report();
         assert!(
             !app.entries.is_empty(),
             "should have found the gitignored build/ dir"
@@ -584,7 +735,7 @@ mod tests {
             (".env", "SECRET=1"),
         ]);
         let mut app = App::new(dir.path().to_path_buf(), false);
-        app.scan();
+        app.scan_and_report();
         app.delete_selected();
         assert!(
             !dir.path().join("build").exists(),
@@ -703,10 +854,98 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_holding_a_protected_file_is_not_offered_wholesale() {
+        // git reports `sub/` *and* `sub/.env` and `sub/a.log`. Collapsing to the
+        // directory and suppressing its descendants would hide the `.env` from
+        // the protected check and let remove_dir_all take it - breaking the one
+        // guarantee this tool makes. Verified against git 2.56.1.
+        let dir = make_tree(&[
+            (".gitignore", "*.log\n.env\n"),
+            ("sub/a.log", "log"),
+            ("sub/.env", "SECRET=1"),
+        ]);
+        let entries = collect_ignored(dir.path()).expect("scan");
+        let names: Vec<String> = entries
+            .iter()
+            .map(|e| {
+                e.path
+                    .strip_prefix(dir.path())
+                    .unwrap_or(&e.path)
+                    .display()
+                    .to_string()
+            })
+            .collect();
+        assert!(
+            !names.iter().any(|n| n == "sub"),
+            "offered the whole directory, which would delete the .env inside it: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|n| n.rsplit('/').next() == Some(".env")),
+            ".env was offered for deletion: {names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n.ends_with("a.log")),
+            "the safe ignored file should still be offered: {names:?}"
+        );
+        assert!(dir.path().join("sub/.env").exists());
+    }
+
+    #[test]
+    fn the_scan_root_is_never_offered_for_deletion() {
+        // With every path under the scan root ignored, `--directory` collapses
+        // the root itself to `./`. Joining that yields `root/.`, and deleting it
+        // empties the directory being scanned - on Linux remove_dir_all wipes the
+        // contents and then errors. The root must never be a target; its ignored
+        // children are offered instead.
+        let dir = make_tree(&[(".gitignore", "sub/\n"), ("sub/a.log", "log")]);
+        let root = dir.path().join("sub");
+        let entries = collect_ignored(&root).expect("scan");
+        assert!(
+            !entries.iter().any(|e| e.path == root
+                || e.path == root.join(".")
+                || e.path.file_name().is_none()),
+            "offered the scan root itself: {:?}",
+            entries.iter().map(|e| e.path.clone()).collect::<Vec<_>>()
+        );
+        assert!(
+            entries.iter().any(|e| e.path.ends_with("a.log")),
+            "should still offer the ignored file inside the root: {:?}",
+            entries.iter().map(|e| e.path.clone()).collect::<Vec<_>>()
+        );
+        assert!(root.exists(), "the scan root must survive");
+    }
+
+    #[test]
+    fn independent_sibling_directories_are_each_offered() {
+        // Descendant suppression tracks one accepted prefix rather than checking
+        // every directory seen so far, which keeps it linear. This guards the
+        // edge that rewrite could plausibly get wrong: a sibling must not be
+        // swallowed by the directory sorted before it.
+        let dir = make_tree(&[
+            (".gitignore", "alpha/\nalphabet/\nbeta/\n"),
+            ("alpha/x", "1"),
+            ("alphabet/x", "2"),
+            ("beta/x", "3"),
+        ]);
+        let entries = collect_ignored(dir.path()).expect("scan");
+        let mut names: Vec<String> = entries
+            .iter()
+            .filter_map(|e| e.path.strip_prefix(dir.path()).ok())
+            .map(|p| p.display().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["alpha", "alphabet", "beta"],
+            "each independent ignored directory should be offered exactly once"
+        );
+    }
+
+    #[test]
     fn scan_surfaces_the_refusal_in_the_header() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = App::new(dir.path().to_path_buf(), true);
-        app.scan();
+        app.scan_and_report();
         assert!(app.entries.is_empty());
         let (msg, is_error) = app.status.as_ref().expect("status set on failure");
         assert!(is_error, "failure must use the warning colour");
