@@ -1602,7 +1602,7 @@ mod tests {
     fn test_marker_at_the_scan_boundary() {
         let mut content = String::new();
         for _ in 0..(GENERATED_MARKER_SCAN_LINES - 1) {
-            content.push_str("\n");
+            content.push('\n');
         }
         content.push_str("# DO NOT EDIT\n");
         assert!(
