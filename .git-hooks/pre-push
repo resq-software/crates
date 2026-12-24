@@ -304,7 +304,7 @@ if command -v git-lfs >/dev/null 2>&1; then
     fi
 elif [ -n "$(git ls-files ':(attr:filter=lfs)' 2>/dev/null | head -n 1)" ] \
     || [ -n "$(git ls-files -z '*.gitattributes' 2>/dev/null \
-        | xargs -0 -r grep -lE '^[[:space:]]*[^#[:space:]].*filter=lfs([[:space:]]|$)' 2>/dev/null | head -n 1)" ]; then
+        | xargs -0 -r grep -lE '^[[:space:]]*[^#[:space:]].*[[:space:]]filter=lfs([[:space:]]|$)' 2>/dev/null | head -n 1)" ]; then
     # LFS-tracked paths but no git-lfs binary: pushing now sends pointer files
     # and leaves the objects behind. Refuse, as the hook `git lfs install`
     # writes does.
@@ -332,12 +332,19 @@ fi
 LOCAL_HOOK="$(git rev-parse --show-toplevel)/.git-hooks/local-pre-push"
 if ! hskip local && [ -x "$LOCAL_HOOK" ]; then
     # Re-supply captured stdin so local hooks that inspect refs still work.
-    # An empty $PUSH_REFS must stay empty: a heredoc would hand the local hook
-    # one blank line, which a hook looping over refs reads as a record with
-    # four empty fields. The guard above already avoids that for itself.
-    # `pipefail` is set, so a failing local hook still fails the push.
+    # A here-string, not a pipe, for the same reason as the LFS guard above: a
+    # local hook that decides early and exits without draining stdin leaves a
+    # `printf` writer to take SIGPIPE once the refs exceed the pipe buffer, and
+    # `pipefail` then fails a push the hook itself passed. A here-string has no
+    # writer process to signal.
+    #
+    # An empty $PUSH_REFS must stay empty: a here-string of an empty variable
+    # still supplies one blank line, which a hook looping over refs reads as a
+    # record with four empty fields.
+    #
+    # `pipefail` is set, so a genuinely failing local hook still fails the push.
     if [ -n "$PUSH_REFS" ]; then
-        printf '%s\n' "$PUSH_REFS" | "$LOCAL_HOOK" "$@"
+        "$LOCAL_HOOK" "$@" <<<"$PUSH_REFS"
     else
         "$LOCAL_HOOK" "$@" </dev/null
     fi
