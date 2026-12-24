@@ -288,14 +288,23 @@ fi
 if command -v git-lfs >/dev/null 2>&1; then
     # Re-supply captured stdin, exactly as the local override below does:
     # `git lfs pre-push` reads the same ref records this hook consumed.
+    # A here-string, not a pipe. With GIT_LFS_SKIP_PUSH=1 `git lfs pre-push`
+    # can exit without reading stdin; a `printf ... |` writer then takes
+    # SIGPIPE once the refs exceed the pipe buffer, and `set -o pipefail`
+    # above turns that into a failed push. Measured: exit 141 at 1000 refs,
+    # 0 for one ref, 0 at 1000 refs with a redirection instead. A here-string
+    # leaves no writer process to signal.
+    #
+    # The empty case stays separate: a here-string of an empty variable still
+    # supplies a newline, which is not the same as empty stdin.
     if [ -n "$PUSH_REFS" ]; then
-        printf '%s\n' "$PUSH_REFS" | git lfs pre-push "$@"
+        git lfs pre-push "$@" <<<"$PUSH_REFS"
     else
         git lfs pre-push "$@" </dev/null
     fi
 elif [ -n "$(git ls-files ':(attr:filter=lfs)' 2>/dev/null | head -n 1)" ] \
     || [ -n "$(git ls-files -z '*.gitattributes' 2>/dev/null \
-        | xargs -0 -r grep -lE '^[[:space:]]*[^#[:space:]].*filter=lfs' 2>/dev/null | head -n 1)" ]; then
+        | xargs -0 -r grep -lE '^[[:space:]]*[^#[:space:]].*filter=lfs([[:space:]]|$)' 2>/dev/null | head -n 1)" ]; then
     # LFS-tracked paths but no git-lfs binary: pushing now sends pointer files
     # and leaves the objects behind. Refuse, as the hook `git lfs install`
     # writes does.
