@@ -782,6 +782,59 @@ fn has_generated_marker(content: &str) -> bool {
         })
 }
 
+/// A markdown file whose frontmatter must stay at the very start.
+///
+/// `prepend_header` places a header above everything but a BOM, a shebang and
+/// an XML or PHP opening tag. A YAML frontmatter fence belongs in that same
+/// category and is not in it, so the header goes above the opening `---` and
+/// the frontmatter stops being frontmatter.
+///
+/// That is not hypothetical. Across this organisation it has silently broken
+/// compiled workflow sources -- `gh-aw` reports `Frontmatter text (0 chars)`
+/// and then a config hash mismatch -- and agent skill files, which load with
+/// no description because their `name` and `description` keys are never read.
+///
+/// Skipping, rather than placing the header after the fence: putting it there
+/// would also require `locate` to look there, and the two functions already
+/// disagree about where a preamble ends. Skipping cannot corrupt and cannot
+/// loop, and it matches what the unaffected repositories do -- their
+/// frontmatter-led workflow files carry no header at all.
+///
+/// Deliberately restricted to markdown. In YAML a leading `---` is a document
+/// start, not frontmatter, and a comment above it is perfectly legal -- those
+/// files should still be stamped.
+fn has_protected_frontmatter(path: &Path) -> bool {
+    let is_markdown = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        let e = e.to_ascii_lowercase();
+        e == "md" || e == "markdown" || e == "mdx"
+    });
+    if !is_markdown {
+        return false;
+    }
+
+    let Ok(content) = fs::read_to_string(path) else {
+        return false;
+    };
+
+    starts_with_frontmatter(&content)
+}
+
+/// Whether `content` opens with a closed YAML frontmatter block.
+///
+/// A closing fence is required. Without that check a markdown file opening
+/// with a horizontal rule would be mistaken for frontmatter and never stamped.
+fn starts_with_frontmatter(content: &str) -> bool {
+    let body = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let mut lines = body.lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return false;
+    }
+    lines.any(|l| {
+        let t = l.trim_end();
+        t == "---" || t == "..."
+    })
+}
+
 fn is_managed_hook(path: &Path) -> bool {
     const CANONICAL: [&str; 6] = [
         "pre-commit",
@@ -860,6 +913,7 @@ fn discover_files(args: &CopyrightArgs) -> Result<Vec<PathBuf>> {
         .into_iter()
         .filter(|p| !is_managed_hook(p))
         .filter(|p| !is_generated(p))
+        .filter(|p| !has_protected_frontmatter(p))
         .filter(|p| explicit || !ignore_matcher.is_ignored(p, false))
         .filter(|p| {
             let s = p.to_string_lossy();
@@ -1615,5 +1669,34 @@ mod tests {
     fn test_plain_source_is_not_generated() {
         assert!(!has_generated_marker("fn main() {}\n"));
         assert!(!has_generated_marker(""));
+    }
+
+    #[test]
+    fn frontmatter_is_detected_only_when_it_closes() {
+        assert!(starts_with_frontmatter("---\nname: x\n---\nbody\n"));
+        assert!(starts_with_frontmatter("---\nname: x\n...\nbody\n"));
+        // A horizontal rule at the top of a document is not frontmatter, and a
+        // file that merely opens with one must still be stamped.
+        assert!(!starts_with_frontmatter(
+            "---\nJust a rule, nothing closes it\n"
+        ));
+        assert!(!starts_with_frontmatter("# Heading\n---\n"));
+        assert!(!starts_with_frontmatter(""));
+    }
+
+    #[test]
+    fn frontmatter_detection_tolerates_a_bom_and_crlf() {
+        assert!(starts_with_frontmatter("\u{feff}---\nname: x\n---\n"));
+        assert!(starts_with_frontmatter("---\r\nname: x\r\n---\r\n"));
+    }
+
+    #[test]
+    fn only_markdown_has_protected_frontmatter() {
+        // In YAML a leading `---` starts a document; a comment above it is legal,
+        // so those files must keep being stamped. Guarded by extension before the
+        // file is ever read, so a missing path is still a clean false here.
+        assert!(!has_protected_frontmatter(Path::new("config.yml")));
+        assert!(!has_protected_frontmatter(Path::new("config.yaml")));
+        assert!(!has_protected_frontmatter(Path::new("main.rs")));
     }
 }
