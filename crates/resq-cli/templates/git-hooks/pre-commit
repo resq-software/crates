@@ -204,8 +204,11 @@ if hskip versioning; then RESQ_SKIP_FLAGS="$RESQ_SKIP_FLAGS --skip-versioning"; 
 PROJECT_ROOT="$(git rev-parse --show-toplevel)"
 
 # ── Resolve resq binary ─────────────────────────────────────────────────────
-# PATH first (covers nix develop + ~/.cargo/bin on PATH). Soft-skip otherwise
-# so a missing backend never blocks a commit silently — the user sees a hint.
+# PATH first (covers nix develop + ~/.cargo/bin on PATH). If no backend is
+# found this hook REFUSES rather than skipping -- see the fail-closed block
+# below for why. This comment used to promise a soft skip; it did not match
+# the code, and a comment that overstates how forgiving a security control is
+# is worse than no comment.
 RESQ_BIN=""
 if command -v resq >/dev/null 2>&1; then
     RESQ_BIN="resq"
