@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.7](https://github.com/resq-software/crates/releases/tag/resq-cli-v0.5.7) - 2026-12-24
+
+### Fixed
+
+- *(resq-cli)* Hide short secrets in the scan's -v output ([#308](https://github.com/resq-software/crates/pull/308))
+
+
 ## [0.5.6](https://github.com/resq-software/crates/releases/tag/resq-cli-v0.5.6) - 2026-12-23
 
 ### Fixed
