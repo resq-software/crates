@@ -173,6 +173,26 @@ fn staged_symlinks_and_submodules_do_not_fail_a_clean_scan() {
     assert!(!failed(&out), "{out:?}");
 }
 
+/// Lines of 20 characters or fewer used to be printed whole.
+#[test]
+fn a_short_secret_is_not_printed() {
+    // Joined at run time so the source holds no connection string.
+    let line = ["mysql://u:", "p@"].concat();
+    let dir = repo();
+    let root = dir.path();
+    commit_file(root, "db.txt", &line, "add");
+    let current = scan(root, &["-v"]);
+    commit_file(root, "db.txt", "none\n", "remove");
+    let history = scan(root, &["--history", "-v"]);
+    for out in [current, history] {
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(failed(&out), "not found: {text}");
+        assert!(text.contains("db.txt"), "{text}");
+        assert!(text.contains("REDACTED"), "{text}");
+        assert!(!text.contains("u:p"), "secret printed: {text}");
+    }
+}
+
 #[test]
 fn a_history_finding_fails_the_scan() {
     let dir = repo();

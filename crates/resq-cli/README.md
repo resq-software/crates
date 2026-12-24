@@ -259,7 +259,7 @@ Scans source files for hardcoded credentials, API keys, private keys, tokens, an
 | --- | --- | --- | --- |
 | `--root <DIR>` | `PathBuf` | `.` | Root directory to scan |
 | `--git-only` | `bool` | `true` | Only scan git-tracked files |
-| `-v, --verbose` | `bool` | `false` | Show verbose output (print matched content) |
+| `-v` | `bool` | `false` | Show progress and a redacted excerpt of each finding |
 | `--allowlist <FILE>` | `PathBuf` | none | Path to allowlist file, one entry per line: `pattern` or `path::pattern` |
 | `--staged` | `bool` | `false` | Scan only staged git changes (for pre-commit hook) |
 | `--history` | `bool` | `false` | Also scan git history (all commits reachable from HEAD) |
@@ -277,8 +277,8 @@ resq secrets --staged
 # Scan with history and allowlist
 resq secrets --history --since "v1.0.0" --allowlist .secrets-allowlist
 
-# Verbose output showing matched content
-resq secrets --verbose
+# Show a redacted excerpt of each finding
+resq secrets -v
 ```
 
 ---
