@@ -6,7 +6,7 @@ Visual workspace cleaner from ResQ Systems. Analyzes build artifacts and gitigno
 ## Stack
 - Runtime: Rust
 - UI: Ratatui + Crossterm
-- Path handling: `ignore`, `walkdir`
+- Finding ignored files: `git ls-files`
 - CLI: Clap
 - Shared UI: `resq-tui`
 
@@ -22,8 +22,9 @@ cargo test -p resq-clean
 ```
 
 ## Rules
-- Always respect `.gitignore` rules via the `ignore` crate.
-- Never delete `.env` files even if they are gitignored.
+- Ask git what is ignored and untracked. Never match `.gitignore` patterns by hand.
+- Never delete `.env` files even if they are gitignored, or inside a gitignored directory.
+- Never delete a nested repository or worktree inside a gitignored directory.
 - Provide a `dry_run` mode that logs but does not execute deletions.
 - `AGENTS.md` is the source of truth for the local `CLAUDE.md` mirror — never edit `CLAUDE.md` directly.
 

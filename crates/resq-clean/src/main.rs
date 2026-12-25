@@ -23,7 +23,6 @@
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
-use ignore::WalkBuilder;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -66,7 +65,10 @@ struct App {
 struct Entry {
     path: PathBuf,
     is_dir: bool,
+    /// Bytes that deleting this frees, so without what is kept.
     size: u64,
+    /// How many environment files and repositories in it stay in place.
+    kept: usize,
     selected: bool,
 }
 
@@ -130,9 +132,14 @@ impl App {
         }
         let selected: Vec<&Entry> = self.entries.iter().filter(|e| e.selected).collect();
         let count = selected.len();
-        let errors = delete_entries(&selected);
+        let (errors, kept) = delete_entries(&self.root, &selected);
         self.status = Some(if errors.is_empty() {
-            (format!("Deleted {count} item(s)"), false)
+            let left = if kept > 0 {
+                format!(", left {kept} protected in place")
+            } else {
+                String::new()
+            };
+            (format!("Deleted {count} item(s){left}"), false)
         } else {
             // Surface (do not swallow) every failed removal; show the first inline.
             let (path, err) = &errors[0];
@@ -162,10 +169,126 @@ impl App {
 /// and any `.env.*` variant (`.env.local`, `.env.production`, …) — see
 /// resq-clean/CLAUDE.md: "Never delete `.env` files even if they are gitignored."
 fn is_protected(path: &Path) -> bool {
-    match path.file_name().and_then(|n| n.to_str()) {
-        Some(name) => name == ".env" || name.starts_with(".env."),
-        None => false,
+    path.file_name().is_some_and(|name| {
+        // As bytes, because a name need not be valid UTF-8.
+        let name = name.as_encoded_bytes();
+        name == b".env" || name.starts_with(b".env.")
+    })
+}
+
+/// Whether `path` is the `.git` of a repository: a directory in a clone, a file
+/// in a linked worktree or a submodule.
+fn is_git_dir(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n == ".git")
+}
+
+/// The paths directly in `dir`, each with whether it is a directory. A symbolic
+/// link is not one: deleting `dir` removes the link, not what it points to.
+///
+/// `dir` itself must not be a link either. One can take its place while the list
+/// is on screen, and reading through it would lead out of the ignored directory.
+fn children_of(dir: &Path) -> std::io::Result<Vec<(PathBuf, bool)>> {
+    if !fs::symlink_metadata(dir)?.is_dir() {
+        return Err(std::io::Error::other("no longer a directory"));
     }
+    fs::read_dir(dir)?
+        .map(|child| child.and_then(|c| Ok((c.path(), c.file_type()?.is_dir()))))
+        .collect()
+}
+
+/// What deleting an ignored directory would do.
+#[derive(Default)]
+struct Survey {
+    /// Bytes it would free.
+    size: u64,
+    /// Whether it would remove anything at all.
+    removable: bool,
+    /// Environment files and repositories that would stay.
+    kept: usize,
+    /// Whether some of it could not be read.
+    unreadable: bool,
+}
+
+/// Look through an ignored directory for what must outlive it.
+///
+/// git names such a directory once and says nothing about what is in it, which
+/// can be an environment file, or a repository with its own tracked files and
+/// unpushed commits. `git clean` leaves such a repository in place, and so does
+/// this.
+fn survey(dir: &Path) -> Survey {
+    let Ok(children) = children_of(dir) else {
+        // Offered all the same, so that the failed removal is reported.
+        return Survey {
+            removable: true,
+            unreadable: true,
+            ..Survey::default()
+        };
+    };
+    if children.iter().any(|(path, _)| is_git_dir(path)) {
+        return Survey {
+            kept: 1,
+            ..Survey::default()
+        };
+    }
+    let mut total = Survey {
+        removable: children.is_empty(),
+        ..Survey::default()
+    };
+    for (path, is_dir) in children {
+        if is_protected(&path) {
+            total.kept += 1;
+        } else if is_dir {
+            let sub = survey(&path);
+            total.size += sub.size;
+            total.removable |= sub.removable;
+            total.kept += sub.kept;
+            total.unreadable |= sub.unreadable;
+        } else {
+            total.size += file_size(&path);
+            total.removable = true;
+        }
+    }
+    total
+}
+
+/// Size of a regular file. A symbolic link counts as nothing.
+fn file_size(path: &Path) -> u64 {
+    fs::symlink_metadata(path).map_or(0, |m| if m.is_file() { m.len() } else { 0 })
+}
+
+/// Remove what is in `dir` except environment files and repositories, then `dir`
+/// itself if nothing is left in it. Returns how many of those stayed.
+///
+/// This looks at the disk again instead of trusting the scan, because files can
+/// appear while the list is on screen.
+fn remove_dir_keeping(dir: &Path) -> std::io::Result<usize> {
+    let found = survey(dir);
+    if found.kept == 0 && !found.unreadable {
+        return fs::remove_dir_all(dir).map(|()| 0);
+    }
+    let children = children_of(dir).map_err(|e| at_path(dir, &e))?;
+    if children.iter().any(|(path, _)| is_git_dir(path)) {
+        return Ok(1);
+    }
+    let mut kept = 0;
+    for (path, is_dir) in children {
+        if is_protected(&path) {
+            kept += 1;
+        } else if is_dir {
+            kept += remove_dir_keeping(&path)?;
+        } else {
+            fs::remove_file(&path).map_err(|e| at_path(&path, &e))?;
+        }
+    }
+    if kept == 0 {
+        fs::remove_dir(dir).map_err(|e| at_path(dir, &e))?;
+    }
+    Ok(kept)
+}
+
+/// `err` with the path it is about, which an `io::Error` does not carry.
+fn at_path(path: &Path, err: &std::io::Error) -> std::io::Error {
+    std::io::Error::new(err.kind(), format!("{}: {err}", path.display()))
 }
 
 /// Environment variables that redirect git at a *different* repository. `-C`
@@ -342,18 +465,24 @@ fn collect_ignored(root: &Path) -> Result<Vec<Entry>> {
             // and the protected one among them is skipped.
             continue;
         }
-        if is_dir {
+        let found = if is_dir {
             accepted_dir = Some(r.clone());
-        }
-        let size = if is_dir {
-            get_dir_size(&path)
+            survey(&path)
         } else {
-            fs::metadata(&path).map_or(0, |m| m.len())
+            Survey {
+                size: file_size(&path),
+                removable: true,
+                ..Survey::default()
+            }
         };
+        if !found.removable {
+            continue; // everything in it is kept
+        }
         entries.push(Entry {
             path,
             is_dir,
-            size,
+            size: found.size,
+            kept: found.kept,
             selected: true,
         });
     }
@@ -381,32 +510,37 @@ fn ancestors_of(rel: &str) -> Vec<String> {
     out
 }
 
-/// Remove the given entries, returning every failure instead of discarding it.
-fn delete_entries(entries: &[&Entry]) -> Vec<(PathBuf, std::io::Error)> {
-    let mut errors = Vec::new();
-    for entry in entries {
-        let result = if entry.is_dir {
-            fs::remove_dir_all(&entry.path)
-        } else {
-            fs::remove_file(&entry.path)
-        };
-        if let Err(e) = result {
-            errors.push((entry.path.clone(), e));
+/// Fail if a folder between `root` and `path` is no longer a folder. A link that
+/// took its place while the list was on screen would lead out of the repository.
+fn check_parents(root: &Path, path: &Path) -> std::io::Result<()> {
+    for dir in path.ancestors().skip(1).take_while(|dir| *dir != root) {
+        if !fs::symlink_metadata(dir)?.is_dir() {
+            let err = std::io::Error::other("no longer a directory");
+            return Err(at_path(dir, &err));
         }
     }
-    errors
+    Ok(())
 }
 
-fn get_dir_size(path: &Path) -> u64 {
-    WalkBuilder::new(path)
-        .hidden(false)
-        .git_ignore(false)
-        .build()
-        .filter_map(std::result::Result::ok)
-        .filter_map(|e| e.metadata().ok())
-        .filter(std::fs::Metadata::is_file)
-        .map(|m| m.len())
-        .sum()
+/// Remove the given entries. Returns every failure instead of discarding it, and
+/// how many environment files and repositories were left in place.
+fn delete_entries(root: &Path, entries: &[&Entry]) -> (Vec<(PathBuf, std::io::Error)>, usize) {
+    let mut errors = Vec::new();
+    let mut kept = 0;
+    for entry in entries {
+        let result = check_parents(root, &entry.path).and_then(|()| {
+            if entry.is_dir {
+                remove_dir_keeping(&entry.path)
+            } else {
+                fs::remove_file(&entry.path).map(|()| 0)
+            }
+        });
+        match result {
+            Ok(left) => kept += left,
+            Err(e) => errors.push((entry.path.clone(), e)),
+        }
+    }
+    (errors, kept)
 }
 
 impl TuiApp for App {
@@ -524,6 +658,14 @@ fn draw_ui(f: &mut Frame, app: &mut App) {
                     tui::format_bytes(e.size),
                     Style::default().fg(app.theme.success),
                 ),
+                Span::styled(
+                    if e.kept > 0 {
+                        format!("  keeps {}", e.kept)
+                    } else {
+                        String::new()
+                    },
+                    Style::default().fg(app.theme.warning),
+                ),
             ]))
         })
         .collect();
@@ -611,12 +753,14 @@ mod tests {
     }
 
     fn run_git(root: &Path, args: &[&str]) {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(args)
-            .output()
-            .expect("run git");
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(root).args(args);
+        // Set while a git hook runs, these would aim the fixture's commits at
+        // the repository being committed.
+        for var in GIT_REDIRECT_VARS {
+            cmd.env_remove(var);
+        }
+        let out = cmd.output().expect("run git");
         assert!(
             out.status.success(),
             "git {args:?} failed: {}",
@@ -761,9 +905,10 @@ mod tests {
             path: PathBuf::from("/nonexistent/resq-clean/definitely/not/here"),
             is_dir: false,
             size: 0,
+            kept: 0,
             selected: true,
         };
-        let errors = delete_entries(&[&missing]);
+        let (errors, _) = delete_entries(Path::new("/"), &[&missing]);
         assert_eq!(
             errors.len(),
             1,
@@ -941,6 +1086,279 @@ mod tests {
             vec!["alpha", "alphabet", "beta"],
             "each independent ignored directory should be offered exactly once"
         );
+    }
+
+    /// Every file left under `root`, outside its own `.git`.
+    fn files_left(root: &Path) -> HashSet<String> {
+        let mut left = HashSet::new();
+        let mut pending = vec![root.to_path_buf()];
+        while let Some(dir) = pending.pop() {
+            for child in fs::read_dir(&dir).expect("read_dir") {
+                let path = child.expect("child").path();
+                if path == root.join(".git") {
+                    continue;
+                }
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    let rel = path.strip_prefix(root).expect("under root");
+                    left.insert(rel.to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        left
+    }
+
+    fn delete_everything_offered(root: &Path) -> App {
+        let mut app = App::new(root.to_path_buf(), false);
+        app.scan_and_report();
+        app.delete_selected();
+        app
+    }
+
+    #[test]
+    fn an_env_file_inside_an_ignored_directory_survives() {
+        // git lists `build/` once and says nothing about what is in it.
+        let dir = make_tree(&[
+            (".gitignore", "build/\n"),
+            ("build/a.o", "obj"),
+            ("build/.env", "SECRET=1"),
+            ("build/deep/er/.env.local", "SECRET=2"),
+            ("build/deep/b.o", "obj"),
+            ("build/cache/c.o", "obj"),
+        ]);
+        let entries = collect_ignored(dir.path()).expect("scan");
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].kept, 2);
+        assert_eq!(entries[0].size, 9, "what is kept frees nothing");
+
+        let app = delete_everything_offered(dir.path());
+        assert_eq!(
+            app.status,
+            Some((
+                "Deleted 1 item(s), left 2 protected in place".to_string(),
+                false
+            ))
+        );
+        assert!(
+            app.entries.is_empty(),
+            "nothing left to delete: {:?}",
+            app.entries
+        );
+        assert!(!dir.path().join("build/cache").exists());
+        assert_eq!(
+            files_left(dir.path()),
+            [".gitignore", "build/.env", "build/deep/er/.env.local"]
+                .map(String::from)
+                .into()
+        );
+    }
+
+    #[test]
+    fn a_repository_inside_an_ignored_directory_survives_whole() {
+        let dir = make_tree(&[
+            (".gitignore", "vendor/\nclone/\n"),
+            ("vendor/junk.o", "obj"),
+            ("vendor/lib/tracked.txt", "committed"),
+            ("vendor/lib/target/unpushed.txt", "work"),
+            ("clone/tracked.txt", "committed"),
+        ]);
+        run_git(&dir.path().join("vendor/lib"), &["init", "-q"]);
+        run_git(&dir.path().join("clone"), &["init", "-q"]);
+
+        let names = collected_names(dir.path());
+        assert_eq!(names, ["vendor"].map(String::from).into());
+
+        delete_everything_offered(dir.path());
+        for kept in [
+            "vendor/lib/.git/HEAD",
+            "vendor/lib/tracked.txt",
+            "vendor/lib/target/unpushed.txt",
+            "clone/.git/HEAD",
+            "clone/tracked.txt",
+        ] {
+            assert!(dir.path().join(kept).exists(), "{kept} was deleted");
+        }
+        assert!(!dir.path().join("vendor/junk.o").exists());
+    }
+
+    #[test]
+    fn a_linked_worktree_inside_an_ignored_directory_survives() {
+        // Its `.git` is a file, not a directory.
+        let dir = make_tree(&[(".gitignore", ".worktrees/\n"), ("a.txt", "a")]);
+        run_git(dir.path(), &["add", ".gitignore", "a.txt"]);
+        run_git(dir.path(), &["commit", "-qm", "init"]);
+        run_git(
+            dir.path(),
+            &["worktree", "add", "-q", ".worktrees/one", "-b", "one"],
+        );
+        fs::write(dir.path().join(".worktrees/one/new.txt"), "work").expect("write");
+
+        assert!(collected_names(dir.path()).is_empty());
+        delete_everything_offered(dir.path());
+        assert!(dir.path().join(".worktrees/one/new.txt").exists());
+    }
+
+    #[test]
+    fn a_repository_is_kept_when_the_scan_root_is_ignored() {
+        // The listing without `--directory` names the repository, not its files.
+        let dir = make_tree(&[
+            (".gitignore", "all/\n"),
+            ("all/x.o", "obj"),
+            ("all/lib/tracked.txt", "committed"),
+        ]);
+        let root = dir.path().join("all");
+        run_git(&root.join("lib"), &["init", "-q"]);
+        assert_eq!(collected_names(&root), ["x.o"].map(String::from).into());
+    }
+
+    #[test]
+    fn an_env_file_that_appears_after_the_scan_survives() {
+        let dir = make_tree(&[(".gitignore", "build/\n"), ("build/a.o", "obj")]);
+        let mut app = App::new(dir.path().to_path_buf(), false);
+        app.scan_and_report();
+        assert_eq!(app.entries.len(), 1);
+        fs::write(dir.path().join("build/.env"), "SECRET=1").expect("write");
+
+        app.delete_selected();
+        assert!(dir.path().join("build/.env").exists());
+        assert!(!dir.path().join("build/a.o").exists());
+        assert_eq!(
+            app.status,
+            Some((
+                "Deleted 1 item(s), left 1 protected in place".to_string(),
+                false
+            ))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_replaced_by_a_link_after_the_scan_is_not_followed() {
+        let outside = tempfile::tempdir().expect("tempdir");
+        for name in [".env", "precious.txt"] {
+            fs::write(outside.path().join(name), "mine").expect("write");
+        }
+        let dir = make_tree(&[
+            (".gitignore", "build/\n"),
+            ("build/a.o", "obj"),
+            ("build/.env", "SECRET=1"),
+        ]);
+        let mut app = App::new(dir.path().to_path_buf(), false);
+        app.scan_and_report();
+        let build = dir.path().join("build");
+        fs::rename(&build, dir.path().join("moved")).expect("rename");
+        std::os::unix::fs::symlink(outside.path(), &build).expect("link");
+
+        app.delete_selected();
+        assert!(
+            outside.path().join("precious.txt").exists(),
+            "followed a link"
+        );
+        assert!(outside.path().join(".env").exists());
+        let (msg, is_error) = app.status.as_ref().expect("status");
+        assert!(*is_error, "unexpected status: {msg}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_parent_replaced_by_a_link_after_the_scan_is_not_followed() {
+        let outside = tempfile::tempdir().expect("tempdir");
+        for name in ["build", "web/build"] {
+            fs::create_dir_all(outside.path().join(name)).expect("mkdir");
+        }
+        fs::write(outside.path().join("build/precious.txt"), "mine").expect("write");
+        fs::write(outside.path().join("a.log"), "mine").expect("write");
+        let dir = make_tree(&[
+            (".gitignore", "build/\n*.log\n"),
+            ("web/main.js", "source"),
+            ("web/build/a.o", "obj"),
+            ("web/a.log", "log"),
+        ]);
+        let mut app = App::new(dir.path().to_path_buf(), false);
+        app.scan_and_report();
+        assert_eq!(app.entries.len(), 2, "{:?}", app.entries);
+        let web = dir.path().join("web");
+        fs::rename(&web, dir.path().join("moved")).expect("rename");
+        std::os::unix::fs::symlink(outside.path(), &web).expect("link");
+
+        app.delete_selected();
+        for name in ["build/precious.txt", "a.log"] {
+            assert!(outside.path().join(name).exists(), "deleted {name}");
+        }
+        let (msg, is_error) = app.status.as_ref().expect("status");
+        assert!(
+            *is_error && msg.contains("2 of 2"),
+            "unexpected status: {msg}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_env_file_whose_name_is_not_utf8_survives() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = make_tree(&[(".gitignore", "build/\n"), ("build/a.o", "obj")]);
+        let name = std::ffi::OsStr::from_bytes(b".env.\xff");
+        let env = dir.path().join("build").join(name);
+        fs::write(&env, "SECRET=1").expect("write");
+        delete_everything_offered(dir.path());
+        assert!(env.exists());
+        assert!(!dir.path().join("build/a.o").exists());
+    }
+
+    #[test]
+    fn empty_directories_go_and_kept_ones_are_not_offered_again() {
+        let dir = make_tree(&[
+            (".gitignore", "a/\nb/\n"),
+            ("a/empty/", ""),
+            ("a/x.o", "obj"),
+            ("b/deep/.env", "SECRET=1"),
+        ]);
+        assert_eq!(collected_names(dir.path()), ["a"].map(String::from).into());
+        delete_everything_offered(dir.path());
+        assert!(!dir.path().join("a").exists());
+        assert!(dir.path().join("b/deep/.env").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_inside_an_ignored_directory_is_not_followed() {
+        let outside = tempfile::tempdir().expect("tempdir");
+        fs::write(outside.path().join(".env"), "SECRET=1").expect("write");
+        let dir = make_tree(&[(".gitignore", "build/\n"), ("build/a.o", "obj")]);
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("build/link")).expect("link");
+
+        assert_eq!(
+            collected_names(dir.path()),
+            ["build"].map(String::from).into()
+        );
+        delete_everything_offered(dir.path());
+        assert!(!dir.path().join("build").exists());
+        assert!(outside.path().join(".env").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_that_cannot_be_read_is_reported() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = make_tree(&[(".gitignore", "data/\n"), ("data/locked/.env", "SECRET=1")]);
+        let locked = dir.path().join("data/locked");
+        let set_mode = |mode| {
+            fs::set_permissions(&locked, fs::Permissions::from_mode(mode)).expect("chmod");
+        };
+        set_mode(0o000);
+        if fs::read_dir(&locked).is_ok() {
+            return; // running as root, which can read anything
+        }
+        let app = delete_everything_offered(dir.path());
+        set_mode(0o755);
+
+        let (msg, is_error) = app.status.as_ref().expect("status");
+        assert!(
+            *is_error && msg.contains("data/locked"),
+            "unexpected status: {msg}"
+        );
+        assert!(locked.join(".env").exists());
     }
 
     #[test]

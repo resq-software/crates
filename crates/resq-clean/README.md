@@ -39,9 +39,11 @@ flowchart TD
 
     E --> G{.env file or inside .git?}
     G -->|Yes| F[Skip]
-    G -->|No| H[Calculate size]
+    G -->|No| H[Calculate size without protected contents]
 
-    H --> I[Add to entries list]
+    H --> T{Anything to delete?}
+    T -->|No| F
+    T -->|Yes| I[Add to entries list]
 
     I --> J[Sort entries by size descending]
     J --> K[Display TUI]
@@ -116,7 +118,7 @@ The scanner uses the current working directory as its root, so you can scope cle
 
 ## What Gets Deleted
 
-Anything that git ignores and does not track, apart from the `.env` files described in [Safety Notes](#safety-notes). That typically includes:
+Anything that git ignores and does not track, apart from the `.env` files and nested repositories described in [Safety Notes](#safety-notes). That typically includes:
 
 | Pattern | Description |
 |---------|-------------|
@@ -143,13 +145,14 @@ No environment variables are required. The tool operates entirely on the local f
 The TUI header displays the total size of all currently selected items (e.g., `PENDING: 2.4 GB`). Each entry in the list shows:
 
 ```
-[x] <icon> <relative-path>                      <size>
+[x] <icon> <relative-path>                      <size>  keeps <n>
 ```
 
 - `[x]` / `[ ]` -- selection checkbox
 - Icon -- folder or file indicator
 - Relative path -- path relative to the scan root
 - Size -- human-readable size (B, KB, MB, GB)
+- `keeps <n>` -- shown only for a directory with protected contents: how many `.env` files and repositories stay in place
 
 After deletion, the workspace is re-scanned and the list refreshes to reflect the current state.
 
@@ -157,13 +160,14 @@ After deletion, the workspace is re-scanned and the list refreshes to reflect th
 
 - **Dry-run first**: Always use `--dry-run` on the first pass to review what will be removed.
 - **Ignored and untracked only**: Git decides what is offered, so files that the current repository tracks are never deleted. Files ignored by `.git/info/exclude` or your global git excludes file are offered too, not only `.gitignore` matches.
-- **`.env` files**: A `.env` or `.env.*` file that git lists on its own is never offered. One inside an ignored directory, such as `build/.env`, is deleted with that directory. Deselect the directory to keep it.
+- **`.env` files**: A `.env` or `.env.*` file is never deleted, even inside an ignored directory. Deleting `build/` removes everything else in it and leaves `build/.env` in place. This also applies to templates such as `.env.example`, so a few folders in `node_modules` can remain.
 - **Negated patterns**: A file that a pattern such as `!important.log` brings back is not offered, unless its whole directory is ignored.
 - **The repository's `.git` directory**: It is never offered.
-- **Nested repositories**: A clone or worktree inside an ignored directory is deleted with that directory, including its tracked files, its history and any work you have not pushed. Deselect the directory to keep it.
+- **Nested repositories**: A clone or worktree inside an ignored directory is never deleted. The tool recognizes one by its `.git`, so a bare repository is not protected.
+- **What stays is shown**: A directory with protected contents shows how many, for example `keeps 2`. Its size does not count them. A directory where everything is protected is not listed.
 - **Interactive confirmation**: Nothing is deleted until you press `Enter` in the TUI. You can deselect individual items with `Space` before confirming.
 - **Re-scan after deletion**: After deleting, the tool re-scans to show the updated state, so you can verify the results.
-- **Directories removed recursively**: Selected directories are removed with `remove_dir_all`. Ensure you have deselected anything you want to keep.
+- **Directories removed recursively**: Selected directories are removed with everything in them, except `.env` files and nested repositories. Deselect anything else that you want to keep.
 
 ## When to Use
 

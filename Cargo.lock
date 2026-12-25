@@ -2059,7 +2059,6 @@ dependencies = [
  "anyhow",
  "clap",
  "colored",
- "ignore",
  "resq-tui",
  "tempfile",
  "tokio",
