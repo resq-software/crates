@@ -14,10 +14,9 @@
  * limitations under the License.
  */
 
-//! Blockchain audit command.
+//! Dependency and code-quality audit command.
 //!
-//! Queries Neo N3 and Solana blockchains for ResQ event records,
-//! providing audit trails for incident response and delivery verification.
+//! Runs Google OSV Scanner, npm audit-ci and React Doctor over the project.
 
 use anyhow::{Context, Result};
 use glob::glob;

@@ -1,6 +1,5 @@
 /*
- * Copyright 2026 ResQ
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright 2026 ResQ Systems, Inc.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -42,7 +41,10 @@ use resq_tui::{self as tui, terminal, Theme};
 
 /// Visual workspace cleaner for `ResQ`.
 #[derive(Parser, Debug)]
-#[command(name = "cleanup-explorer", about = "Visual workspace cleaner for ResQ")]
+#[command(
+    name = "cleanup-explorer",
+    about = "Visual workspace cleaner for the terminal"
+)]
 struct Args {
     /// Preview what would be deleted without removing anything
     #[arg(long, default_value_t = false)]

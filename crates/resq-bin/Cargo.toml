@@ -1,4 +1,4 @@
-# Copyright 2026 ResQ
+# Copyright 2026 ResQ Systems, Inc.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -17,7 +17,7 @@ name = "resq-bin"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Binary and machine-code analyzer for ResQ binaries"
+description = "Terminal tool for inspecting compiled binaries: symbols, sections and disassembly"
 repository.workspace = true
 keywords = ["binary", "analysis", "disassembly", "elf", "resq"]
 categories = ["command-line-interface", "command-line-utilities"]

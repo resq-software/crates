@@ -1,6 +1,5 @@
 /*
- * Copyright 2026 ResQ
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright 2026 ResQ Systems, Inc.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,7 +14,7 @@
  * limitations under the License.
  */
 
-//! `ResQ` CLI - Command-line interface for managing `ResQ` services.
+//! Library behind the `resq` developer command-line tool.
 
 // The blanket `#![allow(clippy::pedantic)]` (which silenced ~70 lints) was
 // replaced with this explicit, reviewed list. EVERY pedantic lint not named here
@@ -54,16 +53,16 @@
     clippy::must_use_candidate
 )]
 //!
-//! This crate provides a unified CLI for interacting with the `ResQ` platform,
-//! including service management, blockchain queries, and deployment operations.
+//! The `resq` developer command-line tool: license headers, secret scanning,
+//! dependency audits, code formatting and git hooks.
 //!
 //! # Commands
 //!
 //! Grouped:
-//! - `scan audit` — run cargo/bun/uv audit across the workspace
+//! - `scan audit` — run OSV Scanner, npm audit-ci and React Doctor
 //! - `scan secrets` — scan for leaked credentials
 //! - `scan copyright` — check or apply license headers
-//! - `tui explore` / `logs` / `health` / `deploy` / `clean` / `asm` — TUI explorers
+//! - `tui explore` / `clean` / `asm` — TUI explorers
 //!
 //! Top-level:
 //! - `format` — format Rust / TS / Python / C++ / C# in one pass
@@ -82,7 +81,7 @@
 //! resq scan audit
 //! resq format --check
 //! resq pre-commit
-//! resq tui health
+//! resq tui explore
 //! resq completions bash > /usr/local/share/bash-completion/completions/resq
 //! ```
 

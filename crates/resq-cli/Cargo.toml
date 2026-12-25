@@ -1,4 +1,4 @@
-# Copyright 2026 ResQ
+# Copyright 2026 ResQ Systems, Inc.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -18,8 +18,8 @@ version = "0.5.7"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Developer CLI for the ResQ autonomous drone platform"
-keywords = ["cli", "resq", "drone", "devtools", "tui"]
+description = "Developer command-line tool from ResQ Systems: license headers, secret scanning, dependency audits, formatting and git hooks"
+keywords = ["cli", "resq", "devtools", "git-hooks", "tui"]
 categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]

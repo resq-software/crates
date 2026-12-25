@@ -19,22 +19,19 @@
 [![Crates.io](https://img.shields.io/crates/v/resq-cli.svg)](https://crates.io/crates/resq-cli)
 [![License](https://img.shields.io/crates/l/resq-cli.svg)](LICENSE)
 
-Unified developer CLI for the ResQ platform. Provides commands for license header management, security auditing, secret scanning, dependency cost analysis, image placeholder generation, documentation export, monorepo versioning, and launching a suite of interactive TUI tools.
+Developer command-line tool from ResQ Systems. Provides commands for license headers, secret scanning, dependency audits, code formatting, git hooks, commit messages and monorepo versioning, and launches terminal tools for performance monitoring, workspace cleanup and binary analysis.
 
 ## Overview
 
-`resq` is the single entry point for all ResQ developer tooling. It wraps standalone TUI applications (logs, health, deploy, perf, clean, asm) and provides built-in commands for CI workflows, pre-commit hooks, and repository maintenance.
+`resq` wraps standalone TUI applications (perf, clean, asm) and provides built-in commands for CI workflows, pre-commit hooks, and repository maintenance.
 
 ```mermaid
 graph TD
     resq["resq (CLI)"]
 
     resq --> copyright["copyright"]
-    resq --> lqip["lqip"]
     resq --> audit["audit"]
-    resq --> cost["cost"]
     resq --> secrets["secrets"]
-    resq --> tree_shake["tree-shake"]
     resq --> pre_commit["pre-commit"]
 
     resq --> dev["dev"]
@@ -58,9 +55,6 @@ graph TD
     style dev fill:#7c3aed,color:#fff
     style version fill:#7c3aed,color:#fff
     style explore fill:#059669,color:#fff
-    style logs fill:#059669,color:#fff
-    style health fill:#059669,color:#fff
-    style deploy fill:#059669,color:#fff
     style clean fill:#059669,color:#fff
     style asm fill:#059669,color:#fff
 ```
@@ -89,10 +83,7 @@ The following workspace aliases are defined in `.cargo/config.toml`:
 | Alias             | Maps to              |
 | ----------------- | -------------------- |
 | `cargo resq`      | `resq`               |
-| `cargo health`    | `resq health`        |
-| `cargo logs`      | `resq logs`          |
 | `cargo perf`      | `resq explore`       |
-| `cargo deploy`    | `resq deploy`        |
 | `cargo cleanup`   | `resq clean`         |
 | `cargo bin`       | `resq asm`           |
 | `cargo check-all` | workspace check      |
@@ -149,38 +140,6 @@ resq copyright --glob "crates/**/*.rs"
 
 ---
 
-### `lqip` -- Low-Quality Image Placeholders
-
-Generates tiny base64-encoded data URIs from images for use as blur-up placeholders in web applications. Supports JPEG, PNG, and WebP formats.
-
-#### Arguments
-
-| Flag / Option | Type | Default | Description |
-| --- | --- | --- | --- |
-| `-t, --target <PATH>` | `String` | *required* | Directory or file to process |
-| `--width <PX>` | `u32` | `20` | Width of the generated LQIP in pixels |
-| `--height <PX>` | `u32` | `15` | Height of the generated LQIP in pixels |
-| `-r, --recursive` | `bool` | `false` | Recursively search directories for images |
-| `--format <FORMAT>` | `String` | `text` | Output format: `text` or `json` |
-
-#### Examples
-
-```bash
-# Single image -- prints data URI
-resq lqip --target hero.jpg
-
-# Directory of images -- text list
-resq lqip --target public/images/
-
-# Recursive with JSON output
-resq lqip --target public/ --recursive --format json
-
-# Custom dimensions
-resq lqip --target photo.png --width 32 --height 24
-```
-
----
-
 ### `audit` -- Security & Quality Audit
 
 Three-pass security and quality sweep covering all language ecosystems. Runs Google OSV Scanner (cross-ecosystem), npm audit-ci, and React Doctor.
@@ -222,33 +181,6 @@ resq audit --skip-osv --skip-npm --react-min-score 90 --react-diff main
 
 ---
 
-### `cost` -- Dependency Size Analysis
-
-Fetches package sizes from registries (npm, crates.io, PyPI) and categorizes dependencies by download footprint into high (>10 MB), medium (1-10 MB), and low (<1 MB) buckets. Results are saved as JSON files.
-
-#### Arguments
-
-| Flag / Option | Type | Default | Description |
-| --- | --- | --- | --- |
-| `--root <DIR>` | `PathBuf` | `.` | Root directory containing project manifest |
-| `--output <DIR>` | `PathBuf` | `scripts/out` | Output directory for result JSON files |
-| `--project-type <TYPE>` | `String` | auto-detected | Force a specific project type: `node`, `rust`, `python` |
-
-#### Examples
-
-```bash
-# Auto-detect project type and analyze
-resq cost
-
-# Analyze a specific project directory
-resq cost --root services/coordination-hce
-
-# Force Rust analysis and custom output
-resq cost --project-type rust --output reports/deps
-```
-
----
-
 ### `secrets` -- Secret Scanner
 
 Scans source files for hardcoded credentials, API keys, private keys, tokens, and high-entropy strings. Uses pattern matching with entropy analysis (Shannon entropy with charset-specific thresholds for hex, base64, and alphanumeric strings) and Aho-Corasick multi-pattern matching for performance.
@@ -279,22 +211,6 @@ resq secrets --history --since "v1.0.0" --allowlist .secrets-allowlist
 
 # Show a redacted excerpt of each finding
 resq secrets -v
-```
-
----
-
-### `tree-shake` -- TypeScript Dead Code Removal
-
-Runs [`tsr`](https://github.com/line/ts-remove-unused) to remove unused TypeScript exports from project entry points. Requires `bun` to be installed.
-
-#### Arguments
-
-This command takes no arguments.
-
-#### Examples
-
-```bash
-resq tree-shake
 ```
 
 ---

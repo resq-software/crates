@@ -1,5 +1,5 @@
 <!--
-  Copyright 2026 ResQ
+  Copyright 2026 ResQ Systems, Inc.
 
   Licensed under the Apache License, Version 2.0 (the "License");
   you may not use this file except in compliance with the License.
@@ -19,7 +19,7 @@
 [![Crates.io](https://img.shields.io/crates/v/resq-clean.svg)](https://crates.io/crates/resq-clean)
 [![License](https://img.shields.io/crates/l/resq-clean.svg)](LICENSE)
 
-Interactive, `.gitignore`-aware workspace cleaner for ResQ development. Provides a TUI that scans for build artifacts and gitignored files, lets you select what to remove, and reclaims disk space safely.
+Interactive, `.gitignore`-aware workspace cleaner from ResQ Systems. Provides a TUI that scans for build artifacts and gitignored files, lets you select what to remove, and reclaims disk space safely.
 
 ## Overview
 
@@ -98,7 +98,7 @@ In dry-run mode, pressing `Enter` exits the TUI without performing any deletions
 
 ```bash
 # Run from a specific subdirectory
-cd services/infrastructure-api && resq-clean
+cd services/my-service && resq-clean
 ```
 
 The scanner uses the current working directory as its root, so you can scope cleanup to a single service or library.
@@ -172,7 +172,7 @@ For ecosystem-specific cleanup without the TUI:
 
 ```bash
 cargo clean                                              # Rust only
-rm -rf services/coordination-hce/node_modules            # Node only
+rm -rf services/my-service/node_modules                  # Node only
 find . -type d -name __pycache__ -exec rm -rf {} +       # Python only
 ```
 

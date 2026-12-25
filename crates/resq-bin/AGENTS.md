@@ -1,7 +1,7 @@
 # resq-bin — Agent Guide
 
 ## Mission
-Terminal binary and machine-code analyzer for ResQ. Used to inspect compiled artifacts, symbol/layout changes, and disassembly details during performance and debugging work.
+Terminal binary and machine-code analyzer from ResQ Systems. Used to inspect compiled artifacts, symbol/layout changes, and disassembly details during performance and debugging work.
 
 ## Stack
 - Runtime: Rust

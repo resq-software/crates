@@ -1,6 +1,5 @@
 /*
- * Copyright 2026 ResQ
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright 2026 ResQ Systems, Inc.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -30,7 +29,7 @@
 //! - [`secrets`] - Secret scanning
 //! - [`version`] - Version + changeset management
 
-/// Blockchain event auditing.
+/// Dependency and supply-chain audit.
 pub mod audit;
 /// AI-powered commit message generation.
 pub mod commit;

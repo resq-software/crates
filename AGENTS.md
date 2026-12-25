@@ -1,7 +1,7 @@
 # ResQ Crates — Workspace Agent Guide
 
 ## Mission
-Crate registry and developer tooling for the ResQ platform. This workspace contains all Rust crates published to crates.io: a zero-dependency data structures library and a suite of CLI/TUI tools for auditing, deployment, performance monitoring, and repository maintenance.
+Crate registry and developer tooling from ResQ Systems. This workspace contains all Rust crates published to crates.io: a zero-dependency data structures library and a suite of CLI/TUI tools for auditing, performance monitoring, and repository maintenance.
 
 ## Workspace Layout
 All crates live under the `crates/` directory:
