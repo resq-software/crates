@@ -1,11 +1,23 @@
+# Copyright 2026 ResQ Systems, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
 name: API docs (Rust)
 
 # Auto-generates per-crate package pages from this Cargo workspace
-# and opens a PR against resq-software/docs. Each crate gets a small
-# stub page (metadata + README + link to docs.rs) rather than a full
-# rustdoc dump, because the Rust ecosystem treats docs.rs as the
-# canonical home for API reference and duplicating it would split
-# source-of-truth.
+# and opens a PR against resq-software/docs. Library crates get a full
+# reference from cargo-doc-md. Binary-only crates get one page with
+# their metadata, README, and a docs.rs link.
 
 on:
   workflow_dispatch:
@@ -23,9 +35,10 @@ permissions:
   contents: read
 
 concurrency:
-  # Tag pushes can trigger workflow_dispatch in flight; cancel in
-  # progress so the docs PR always reflects the most recent ref.
-  group: api-docs-${{ github.ref }}
+  # Every run rewrites all of sdks/rust/api on one docs branch, and a
+  # release can push several tags. Only the newest run may finish, so
+  # there is one open docs PR and it is never older than the release.
+  group: api-docs
   cancel-in-progress: true
 
 jobs:
@@ -55,11 +68,8 @@ jobs:
           raw="$REF_RAW"
           raw="${raw#refs/tags/}"
           raw="${raw#refs/heads/}"
-          slug="${raw//\//-}"
-          slug="${slug//\@/-}"
           {
             echo "DOCS_REF_NAME=$raw"
-            echo "DOCS_REF_SLUG=$slug"
           } >> "$GITHUB_ENV"
 
       - name: Checkout source repo
@@ -96,10 +106,12 @@ jobs:
         #
         # `--no-deps` keeps the docs scoped to first-party crates;
         # transitive dep docs are docs.rs's job.
+        #
+        # A failure stops the run. The sync step replaces the whole
+        # target directory, so falling back to stubs here would delete
+        # the published reference of every library crate.
         run: |
-          cargo +nightly doc-md --workspace --no-deps || {
-            echo "::warning ::cargo-doc-md failed; relying on README stubs"
-          }
+          cargo +nightly doc-md --workspace --no-deps
           if [ -d target/doc-md ]; then
             ls target/doc-md
           fi
@@ -108,7 +120,7 @@ jobs:
         # For each crate in `crates/*`:
         #   - If cargo-doc-md emitted markdown for it, copy that tree
         #     into OUTPUT_DIR/<crate>/ and inject a version banner.
-        #   - Otherwise (binary-only crate, or rustdoc-failed crate),
+        #   - Otherwise (binary-only crate),
         #     fall back to a README-stub: one Markdown file with
         #     name + version + description + docs.rs link + the
         #     crate's README content.
@@ -152,37 +164,74 @@ jobs:
           ref_name = os.environ.get("DOCS_REF_NAME", "main")
           repo = os.environ.get("GITHUB_REPOSITORY", "")
 
-          # Markdown link rewriter: turn relative paths into absolute
-          # GitHub blob URLs anchored at the crate's source path so
-          # `../../LICENSE` (etc.) keeps working when the README is
-          # embedded into the docs site. Skips links that are
-          # already absolute (http(s)://, mailto:), in-page anchors
-          # (#...), or images (data:).
-          link_re = re.compile(r"(\!?)\[([^\]]*)\]\(([^)]+)\)")
+          # README link rewriter. A crate README links to files in the
+          # repository (LICENSE, sibling READMEs, docs). Those targets
+          # are not pages on the docs site, so turn every repo-relative
+          # target into an absolute GitHub URL, resolved against the
+          # crate's own directory.
+          #
+          # Only the `](target)` tail is matched, so nested forms such
+          # as the badge `[![License](img)](LICENSE)` are covered too.
+          #
+          # A target that does not exist next to the crate falls back
+          # to the file of the same name at the repo root (crate
+          # READMEs say `LICENSE` or `../LICENSE` for the root file).
+          # If neither exists, the link is dropped and its text kept.
+          repo_root = pathlib.Path.cwd().resolve()
+          blob_ref = os.environ.get("DOCS_REF_NAME") or "master"
+          repo_url = f"https://github.com/{repo}"
+
+          link_re = re.compile(
+              r"(?P<bang>!?)\["
+              r"(?P<label>(?:[^\[\]]|!?\[[^\]]*\](?:\([^)]*\))?)*)"
+              r"\]\(\s*(?P<url>[^)\s]+)(?P<title>\s+\"[^\"]*\")?\s*\)"
+          )
+          # The licence badge must point at this repository's LICENSE,
+          # whatever URL the README carries.
+          license_badge_re = re.compile(
+              r"(\[!\[License\]\([^)]*\)\]\()[^)]+(\))"
+          )
+
+          def repo_target(url: str, crate_dir: pathlib.Path):
+              path, sep, frag = url.partition("#")
+              candidates = [
+                  (crate_dir / path).resolve(),
+                  repo_root / pathlib.Path(path).name,
+              ]
+              for found in candidates:
+                  if not found.exists() or not found.is_relative_to(repo_root):
+                      continue
+                  rel = found.relative_to(repo_root).as_posix()
+                  if found.suffix.lower() in (".png", ".jpg", ".gif", ".svg", ".webp"):
+                      kind = "raw"
+                  else:
+                      kind = "tree" if found.is_dir() else "blob"
+                  return f"{repo_url}/{kind}/{blob_ref}/{rel}{sep}{frag}"
+              return None
+
+          def rewrite_links(text: str, crate_dir: pathlib.Path) -> str:
+              def repl(m: re.Match) -> str:
+                  url = m.group("url")
+                  label = link_re.sub(repl, m.group("label"))
+                  if not re.match(r"^([a-z][a-z0-9+.-]*:|#|//)", url, re.I):
+                      url = repo_target(url, crate_dir)
+                      if url is None:
+                          print(f"::warning ::{crate_dir}: dropped dead link {m.group('url')}")
+                          return label
+                  title = m.group("title") or ""
+                  return f"{m.group('bang')}[{label}]({url}{title})"
+
+              return link_re.sub(repl, text)
 
           def rewrite_relative_links(body: str, crate_dir: pathlib.Path) -> str:
-              # crate_dir is e.g. `crates/resq-cli`; build the GitHub
-              # blob prefix once per crate.
-              base_url = f"https://github.com/{repo}/blob/{ref_name}"
-
-              def repl(m: re.Match) -> str:
-                  bang, label, target = m.group(1), m.group(2), m.group(3).strip()
-                  # Drop optional title: `(path "title")` -> path
-                  url_part = target.split(None, 1)[0]
-                  if re.match(r"^(https?:|mailto:|#|data:)", url_part):
-                      return m.group(0)
-                  # Resolve target against the crate dir, then make
-                  # it relative to the repo root for the URL path.
-                  try:
-                      resolved = (crate_dir / url_part).resolve().relative_to(
-                          pathlib.Path.cwd().resolve()
-                      )
-                  except (ValueError, OSError):
-                      return m.group(0)
-                  new_url = f"{base_url}/{resolved.as_posix()}"
-                  return f"{bang}[{label}]({new_url})"
-
-              return link_re.sub(repl, body)
+              # Leave fenced code blocks untouched.
+              chunks = re.split(r"(?ms)(^```.*?^```[^\n]*$)", body)
+              for i in range(0, len(chunks), 2):
+                  chunk = license_badge_re.sub(
+                      rf"\g<1>{repo_url}/blob/{blob_ref}/LICENSE\2", chunks[i]
+                  )
+                  chunks[i] = rewrite_links(chunk, crate_dir)
+              return "".join(chunks)
 
           ws_text = pathlib.Path("Cargo.toml").read_text(encoding="utf-8")
           ws_pkg = section(ws_text, "workspace.package")
@@ -381,6 +430,46 @@ jobs:
           print(f"rendered {rendered} crate pages")
           if rendered == 0:
               raise SystemExit("no crates found; aborting empty doc PR")
+          PY
+
+      - name: Apply public wording overrides
+        # docs.resq.software describes packages in neutral, functional
+        # terms. Where source comments or READMEs do not, override the
+        # generated text here so the edit survives regeneration. Each
+        # rule matches by position, not by the wording it replaces.
+        # Remove a rule once the source text is fixed; the warning
+        # below shows when a rule no longer matches.
+        working-directory: ${{ env.OUTPUT_DIR }}
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+
+          RULES = [
+              # (file, pattern, replacement)
+              (
+                  "resq-dsa/index.md",
+                  r"(?m)^[A-Z][a-z]+-grade data structures",
+                  "Data structures",
+              ),
+              (
+                  # A doc comment links a directory that does not exist.
+                  "resq-cli/commands.md",
+                  r"(github\.com/resq-software/dev)/tree/main/scripts/git-hooks",
+                  r"\g<1>",
+              ),
+          ]
+
+          for name, pattern, replacement in RULES:
+              path = pathlib.Path(name)
+              count = 0
+              if path.is_file():
+                  text, count = re.subn(
+                      pattern, replacement, path.read_text(encoding="utf-8")
+                  )
+                  path.write_text(text, encoding="utf-8")
+              if not count:
+                  print(f"::warning ::wording override did not match in {name}")
           PY
 
       - name: Prefix bare relative .md links with ./
@@ -746,10 +835,9 @@ jobs:
             `${{ github.repository }}` for ref `${{ env.DOCS_REF_NAME }}`
             (run: ${{ github.run_id }}).
 
-            Regenerated stub pages under `sdks/rust/api/`. Each page
-            embeds the crate's README and links to docs.rs for the
-            canonical API reference.
-          branch: auto/rust-api-${{ env.DOCS_REF_SLUG }}
+            Regenerated `sdks/rust/api/`: full references for library
+            crates, and README pages for binary-only crates.
+          branch: auto/rust-api
           base: main
           delete-branch: true
           add-paths: |
