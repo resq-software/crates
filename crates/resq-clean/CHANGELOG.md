@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.0](https://github.com/resq-software/crates/releases/tag/resq-clean-v0.2.0) - 2026-12-25
+
+### Added
+
+- Make resq docs configurable and rename a resq-flame command ([#321](https://github.com/resq-software/crates/pull/321))
+
+### Fixed
+
+- *(resq-clean)* Never offer a tracked file for deletion ([#319](https://github.com/resq-software/crates/pull/319))
+
+
 ## [0.1.28](https://github.com/resq-software/crates/releases/tag/resq-clean-v0.1.28) - 2026-12-23
 
 ### Miscellaneous
