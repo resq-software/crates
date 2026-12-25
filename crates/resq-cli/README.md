@@ -365,29 +365,58 @@ resq version check
 
 ---
 
-### `docs` -- Documentation Export
+### `docs` -- API Spec Export
 
-Exports and publishes OpenAPI specifications from the Infrastructure API and Coordination HCE services.
+Runs the commands you list to export API specs, such as OpenAPI files, and can upload the results to a GitHub repository. It works with any language or framework, because each spec names its own command.
+
+#### Configuration
+
+Add `.resq/docs.toml` to the project root, which is the top folder of the git repository:
+
+```toml
+publish_to = "your-org/your-docs"
+
+[[spec]]
+name = "orders"
+dir = "services/orders"
+command = ["npm", "run", "export-openapi", "--", "{output}"]
+output = "build/orders.json"
+publish_path = "specs/orders.json"
+```
+
+| Key | Required | Description |
+| --- | --- | --- |
+| `publish_to` | with `--publish` | GitHub repository that receives the specs, as `owner/name` |
+| `name` | yes | Name shown in the output |
+| `dir` | no | Folder the command runs in (default: project root) |
+| `command` | yes | Program and arguments, run without a shell; `{output}` becomes the absolute path of `output` |
+| `output` | yes | File the command writes; it must be written on every run |
+| `publish_path` | no | Path of the file in `publish_to`; without it the spec is only exported |
+
+`dir` and `output` are relative to the project root. The commands run as you, so check this file before you run `resq docs` in a project you don't trust.
 
 #### Arguments
 
 | Flag / Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `-e, --export-only` | `bool` | `false` | Only export specs locally without publishing |
-| `-p, --publish` | `bool` | `false` | Publish specifications to the documentation repository via GitHub API |
-| `--dry-run` | `bool` | `false` | Show what would be done without executing |
+| `-c, --config <FILE>` | `PathBuf` | `.resq/docs.toml` | Config file that lists the specs |
+| `-e, --export-only` | `bool` | `false` | Only export the specs, even when `--publish` is given |
+| `-p, --publish` | `bool` | `false` | Upload the exported specs to `publish_to` |
+| `--dry-run` | `bool` | `false` | Show what would be run and uploaded, without doing it |
+
+`--publish` needs the [GitHub CLI](https://cli.github.com) (`gh`), signed in with write access. Each file becomes one commit on the repository's default branch. Nothing is uploaded if an export fails.
 
 #### Examples
 
 ```bash
-# Export specs locally
-resq docs --export-only
+# Export the specs
+resq docs
 
-# Export and publish to GitHub
+# Export them, then upload them
 resq docs --publish
 
-# Preview what would happen
-resq docs --dry-run
+# Preview both steps
+resq docs --publish --dry-run
 ```
 
 ---

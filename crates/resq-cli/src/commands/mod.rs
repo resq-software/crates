@@ -22,7 +22,7 @@
 //! - [`commit`] - AI-powered commit message generation
 //! - [`copyright`] - Check/update copyright headers
 //! - [`dev`] - Repo development utilities
-//! - [`docs`] - Documentation export + publication
+//! - [`docs`] - API spec export and upload, set up in `.resq/docs.toml`
 //! - [`explore`] - TUI explorers (launchers)
 //! - [`hooks`] - Canonical git-hook lifecycle
 //! - [`pre_commit`] - Unified pre-commit checks

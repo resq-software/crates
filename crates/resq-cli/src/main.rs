@@ -84,7 +84,7 @@ enum Commands {
     PreCommit(commands::pre_commit::PreCommitArgs),
     /// Manage versions and changesets across the monorepo
     Version(commands::version::VersionArgs),
-    /// Manage documentation export and publication
+    /// Export API specs with your own commands and upload them to GitHub
     Docs(commands::docs::DocsArgs),
     /// Inspect and maintain installed git hooks (doctor, update, status)
     Hooks(commands::hooks::HooksArgs),
