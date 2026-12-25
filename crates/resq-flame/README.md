@@ -43,9 +43,9 @@ flowchart LR
     F -->|Perf| J[Linux perf, not available yet]
 
     G --> K[Parse to Folded Stacks]
-    H --> K
-    I --> K
-    J --> K
+    H --> X[Exit with an error, no SVG]
+    I --> X
+    J --> X
 
     K --> L[inferno-flamegraph]
     L --> M[Output SVG]

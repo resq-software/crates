@@ -29,10 +29,21 @@ Developer command-line tool from ResQ Systems. Provides commands for license hea
 graph TD
     resq["resq (CLI)"]
 
-    resq --> copyright["copyright"]
-    resq --> audit["audit"]
-    resq --> secrets["secrets"]
+    resq --> scan["scan"]
+    scan --> copyright["scan copyright"]
+    scan --> audit["scan audit"]
+    scan --> secrets["scan secrets"]
+
+    resq --> format["format"]
     resq --> pre_commit["pre-commit"]
+    resq --> commit["commit"]
+
+    resq --> hooks["hooks"]
+    hooks --> hooks_install["hooks install"]
+    hooks --> hooks_scaffold["hooks scaffold-local"]
+    hooks --> hooks_doctor["hooks doctor"]
+    hooks --> hooks_update["hooks update"]
+    hooks --> hooks_status["hooks status"]
 
     resq --> dev["dev"]
     dev --> kill_ports["dev kill-ports"]
@@ -47,11 +58,17 @@ graph TD
 
     resq --> docs["docs"]
 
-    resq --> explore["explore (resq-perf)"]
-    resq --> clean["clean (resq-clean)"]
-    resq --> asm["asm (resq-bin)"]
+    resq --> completions["completions"]
+
+    resq --> tui["tui"]
+    tui --> explore["tui explore (resq-perf)"]
+    tui --> clean["tui clean (resq-clean)"]
+    tui --> asm["tui asm (resq-bin)"]
 
     style resq fill:#2563eb,color:#fff
+    style scan fill:#7c3aed,color:#fff
+    style hooks fill:#7c3aed,color:#fff
+    style tui fill:#7c3aed,color:#fff
     style dev fill:#7c3aed,color:#fff
     style version fill:#7c3aed,color:#fff
     style explore fill:#059669,color:#fff
@@ -68,13 +85,13 @@ graph TD
 cargo build --release -p resq-cli
 
 # Install globally
-cargo install --path cli
+cargo install --path crates/resq-cli
 
 # Or use the cargo alias (defined in .cargo/config.toml)
 cargo resq help
 ```
 
-The binary is installed as `resq` at `target/release/resq`.
+`cargo build` puts the binary at `target/release/resq`. `cargo install` puts `resq` in Cargo's `bin` directory, usually `~/.cargo/bin`.
 
 ### Cargo Aliases
 
@@ -83,9 +100,9 @@ The following workspace aliases are defined in `.cargo/config.toml`:
 | Alias             | Maps to              |
 | ----------------- | -------------------- |
 | `cargo resq`      | `resq`               |
-| `cargo perf`      | `resq explore`       |
-| `cargo cleanup`   | `resq clean`         |
-| `cargo bin`       | `resq asm`           |
+| `cargo perf`      | `resq-perf` binary   |
+| `cargo cleanup`   | `resq-clean` binary  |
+| `cargo bin`       | `resq-bin` binary    |
 | `cargo check-all` | workspace check      |
 | `cargo t`         | workspace test       |
 | `cargo c`         | workspace clippy      |
@@ -95,7 +112,9 @@ The following workspace aliases are defined in `.cargo/config.toml`:
 
 ## Commands
 
-### `copyright` -- License Header Management
+> **Changed command names:** `copyright`, `audit` and `secrets` are now under `resq scan`, and `explore`, `clean` and `asm` are under `resq tui`. The short forms, such as `resq audit`, still work in this release but print a warning, and a later release will remove them.
+
+### `scan copyright` -- License Header Management
 
 Adds or checks copyright/license headers across all source files in the repository. Supports multiple comment styles (C-style block, XML/HTML, hash-line, double-dash, Elisp, AsciiDoc). Shebangs (`#!/...`) are always preserved at line 0.
 
@@ -111,7 +130,8 @@ Rewriting a header replaces only the header itself: other comments around it are
 | `--force` | `bool` | `false` | Overwrite existing headers |
 | `--dry-run` | `bool` | `false` | Preview changes without writing files |
 | `--check` | `bool` | `false` | CI mode -- exits non-zero if any headers are missing |
-| `-v, --verbose` | `bool` | `false` | Print detailed processing info |
+| `--relicense` | `bool` | `false` | Replace a header that carries a different license from `--license`; `--force` does not do this |
+| `-v` | `bool` | `false` | Print detailed processing info (short form only; `--verbose` sets the log level) |
 | `--glob <PATTERN>...` | `Vec<String>` | none | Glob patterns to match files (e.g. `src/**/*.rs`) |
 | `--ext <EXT,...>` | `Vec<String>` | none | Comma-separated file extensions to include (e.g. `rs,js,py`) |
 | `-e, --exclude <PATTERN>...` | `Vec<String>` | none | Patterns to exclude from processing |
@@ -120,27 +140,30 @@ Rewriting a header replaces only the header itself: other comments around it are
 
 ```bash
 # Check all tracked files (CI -- exits 1 if any missing)
-resq copyright --check
+resq scan copyright --check
 
 # Preview what would be added without writing
-resq copyright --dry-run
+resq scan copyright --dry-run
 
 # Add headers to all files missing them
-resq copyright
+resq scan copyright
 
-# Overwrite existing headers with a different license and author
-resq copyright --force --license apache-2.0 --author "Acme Corp" --year 2026
+# Overwrite existing headers with a different author and year
+resq scan copyright --force --author "Acme Corp" --year 2026
+
+# Change the license of files that already have a header
+resq scan copyright --license mit --relicense --author "Acme Corp"
 
 # Process only Rust and TypeScript files
-resq copyright --ext rs,ts
+resq scan copyright --ext rs,ts
 
 # Process files matching a glob pattern
-resq copyright --glob "crates/**/*.rs"
+resq scan copyright --glob "crates/**/*.rs"
 ```
 
 ---
 
-### `audit` -- Security & Quality Audit
+### `scan audit` -- Security & Quality Audit
 
 Three-pass security and quality sweep covering all language ecosystems. Runs Google OSV Scanner (cross-ecosystem), npm audit-ci, and React Doctor.
 
@@ -164,24 +187,24 @@ Three-pass security and quality sweep covering all language ecosystems. Runs Goo
 
 ```bash
 # Full audit (all three passes)
-resq audit
+resq scan audit
 
 # Run only the OSV Scanner pass
-resq audit --skip-npm --skip-react
+resq scan audit --skip-npm --skip-react
 
 # Strict npm audit (fail on moderate)
-resq audit --skip-osv --skip-react --level moderate
+resq scan audit --skip-osv --skip-react --level moderate
 
 # OSV Scanner with JSON output
-resq audit --skip-npm --skip-react --osv-format json
+resq scan audit --skip-npm --skip-react --osv-format json
 
 # React Doctor with custom threshold and diff mode
-resq audit --skip-osv --skip-npm --react-min-score 90 --react-diff main
+resq scan audit --skip-osv --skip-npm --react-min-score 90 --react-diff main
 ```
 
 ---
 
-### `secrets` -- Secret Scanner
+### `scan secrets` -- Secret Scanner
 
 Scans source files for hardcoded credentials, API keys, private keys, tokens, and high-entropy strings. Uses pattern matching with entropy analysis (Shannon entropy with charset-specific thresholds for hex, base64, and alphanumeric strings) and Aho-Corasick multi-pattern matching for performance.
 
@@ -194,23 +217,46 @@ Scans source files for hardcoded credentials, API keys, private keys, tokens, an
 | `-v` | `bool` | `false` | Show progress and a redacted excerpt of each finding |
 | `--allowlist <FILE>` | `PathBuf` | none | Path to allowlist file, one entry per line: `pattern` or `path::pattern` |
 | `--staged` | `bool` | `false` | Scan only staged git changes (for pre-commit hook) |
-| `--history` | `bool` | `false` | Also scan git history (all commits reachable from HEAD) |
-| `--since <REV>` | `String` | none | Limit history scan to commits after this rev/date (e.g. `"30 days ago"`, `"v1.0.0"`) |
+| `--history` | `bool` | `false` | Also scan git history (every commit on every branch and tag, except changes made only in a merge commit); a finding fails the scan |
+| `--since <REV>` | `String` | none | Limit the history scan. A commit or tag (e.g. `"v1.0.0"`) covers the commits after it up to `HEAD`; a date (e.g. `"30 days ago"`) covers every branch and tag |
 
 #### Examples
 
 ```bash
 # Scan all git-tracked files (default)
-resq secrets
+resq scan secrets
 
 # Only scan staged changes (pre-commit hook)
-resq secrets --staged
+resq scan secrets --staged
 
 # Scan with history and allowlist
-resq secrets --history --since "v1.0.0" --allowlist .secrets-allowlist
+resq scan secrets --history --since "v1.0.0" --allowlist .secrets-allowlist
 
 # Show a redacted excerpt of each finding
-resq secrets -v
+resq scan secrets -v
+```
+
+---
+
+### `format` -- Source Formatter
+
+Runs the formatter for each language it detects in the project: `cargo fmt` for Rust, Biome for TypeScript and JavaScript, `ruff format` for Python, and `clang-format` for C++ sources and C/C++ headers (`.cpp`, `.cc`, `.h` and `.hpp`, but not `.c`). It skips a language that it does not detect or whose formatter is not installed. If Biome is not installed but Bun is, it runs `bunx --bun biome`, which may download a package. C# support uses `dotnet format` and runs only when the solution is at one fixed path, so most projects skip it.
+
+#### Arguments
+
+| Flag / Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--language <LANGUAGE>` | `String` | every detected language | `rust`, `ts`, `python`, `cpp`, `csharp` or `all` |
+| `--check` | `bool` | `false` | Report issues without rewriting files; exits non-zero if any are found |
+
+#### Examples
+
+```bash
+# Format everything
+resq format
+
+# Check Rust files only (CI)
+resq format --check --language rust
 ```
 
 ---
@@ -322,6 +368,57 @@ resq pre-commit --no-tui
 
 ---
 
+### `hooks` -- Git Hook Maintenance
+
+Installs the git hooks that ship with `resq` and keeps them up to date. The pre-commit hook runs `resq pre-commit`, which adds a ResQ Systems, Inc. Apache-2.0 header to the source files you commit. Do not install the hooks in a project that you license differently.
+
+| Subcommand | Description |
+| --- | --- |
+| `install` | Write the hooks to `.git-hooks/` and set `core.hooksPath` |
+| `scaffold-local` | Create a `.git-hooks/local-<hook>` file for steps of your own; options: `--kind`, `--hook`, `--force` |
+| `doctor` | Report each hook's state; exits 1 if a hook is missing or has changed |
+| `update` | Rewrite the installed hooks and keep your `local-*` files |
+| `status` | Print a one-line summary for scripts |
+
+```bash
+resq hooks install
+resq hooks doctor
+```
+
+---
+
+### `commit` -- Commit Message Suggestions
+
+Sends your staged diff and the subjects of your last 10 commits to an AI provider, suggests commit messages in the Conventional Commits format, and commits with the one you choose. Do not use it on changes that you may not share with that provider.
+
+Set the key for your provider: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_API_KEY`. To choose the provider, set `RESQ_AI_PROVIDER` to `anthropic`, `openai` or `gemini`. If it is not set, the command uses `provider` from the project's `.resq/ai.toml`, then from `~/.resq/ai.toml`, then Anthropic. Check for a `.resq/ai.toml` before you run this in a repository that you did not set up.
+
+#### Arguments
+
+| Flag / Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `-n, --count <N>` | `u8` | `3` | Number of messages to suggest |
+| `-m, --max-diff <N>` | `usize` | `2000` | Largest diff to send, in estimated tokens; a longer diff is cut |
+| `-s, --scope <SCOPE>` | `String` | none | Hint for the commit scope (e.g. `auth`, `ui`) |
+| `--yes` | `bool` | `false` | Commit with the first suggestion without asking |
+| `--dry-run` | `bool` | `false` | Print the suggestions without committing |
+| `--provider <PROVIDER>` | `String` | configured provider | Provider for this run. It does not change which API key is read, so set `RESQ_AI_PROVIDER` instead |
+| `--model <MODEL>` | `String` | provider's default | Model for this run |
+| `--timeout <SECONDS>` | `u64` | `30` | Request timeout |
+| `-v` | `bool` | `false` | Show the system prompt, the estimated size of the message that holds your diff, and the raw response. It does not print the diff |
+
+#### Examples
+
+```bash
+# Suggest messages without committing
+resq commit --dry-run
+
+# Suggest five messages for the "ui" scope
+resq commit --count 5 --scope ui
+```
+
+---
+
 ### `version` -- Monorepo Versioning
 
 Manages package versions and changesets across the monorepo using a changeset-based workflow. Supports Cargo.toml, package.json, pyproject.toml, and Directory.Build.props manifests.
@@ -421,11 +518,21 @@ resq docs --publish --dry-run
 
 ---
 
-### TUI Launchers
+### `completions` -- Shell Completions
+
+Prints a completion script for `bash`, `zsh`, `fish`, `elvish` or `powershell`.
+
+```bash
+resq completions bash > ~/.local/share/bash-completion/completions/resq
+```
+
+---
+
+### `tui` -- TUI Launchers
 
 These commands launch standalone TUI applications from the ResQ workspace. Each delegates to a separate binary via `cargo run -p <tool>`.
 
-#### `explore` -- Performance Monitor (resq-perf)
+#### `tui explore` -- Performance Monitor (resq-perf)
 
 | Flag / Option | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -433,22 +540,22 @@ These commands launch standalone TUI applications from the ResQ workspace. Each 
 | `--refresh-ms <MS>` | `u64` | `500` | Refresh rate in milliseconds |
 
 ```bash
-resq explore
-resq explore http://localhost:8080/status --refresh-ms 1000
+resq tui explore
+resq tui explore http://localhost:8080/status --refresh-ms 1000
 ```
 
-#### `clean` -- Workspace Cleaner (resq-clean)
+#### `tui clean` -- Workspace Cleaner (resq-clean)
 
 | Flag / Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--dry-run` | `bool` | `false` | Preview what would be deleted without removing anything |
 
 ```bash
-resq clean
-resq clean --dry-run
+resq tui clean
+resq tui clean --dry-run
 ```
 
-#### `asm` -- Binary Analyzer (resq-bin)
+#### `tui asm` -- Binary Analyzer (resq-bin)
 
 | Flag / Option | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -466,10 +573,10 @@ resq clean --dry-run
 | `--json` | `bool` | `false` | Emit JSON report output |
 
 ```bash
-resq asm --file target/release/resq
-resq asm --dir target/release/ --recursive --ext .so
-resq asm --file mylib.o --plain --no-cache
-resq asm --dir . --recursive --json --max-functions 100
+resq tui asm --file target/release/resq
+resq tui asm --dir target/release/ --recursive --ext .so
+resq tui asm --file mylib.o --plain --no-cache
+resq tui asm --dir . --recursive --json --max-functions 100
 ```
 
 ---
@@ -480,14 +587,16 @@ resq asm --dir . --recursive --json --max-functions 100
 | --- | --- | --- |
 | `RUST_LOG` | all commands | Controls `tracing-subscriber` log level (e.g. `debug`, `info`, `warn`) |
 | `GH_TOKEN` / `GITHUB_TOKEN` | `docs --publish` | GitHub API authentication for publishing specs |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` | `commit` | API key for the provider in use |
+| `RESQ_AI_PROVIDER` / `RESQ_AI_MODEL` | `commit` | Provider and model to use |
 
-The `pre-commit` and `audit` commands shell out to external tools (`osv-scanner`, `bun`, `npx`, `audit-ci`, `react-doctor`) which may read their own environment variables.
+The `pre-commit` and `scan audit` commands shell out to external tools (`osv-scanner`, `bun`, `npx`, `audit-ci`, `react-doctor`) which may read their own environment variables.
 
 ## Configuration
 
 - **Project root detection**: The CLI walks up the directory tree looking for `resQ.sln`, `package.json`, `Cargo.toml`, `pyproject.toml`, or `.git` to locate the project root.
-- **Gitignore integration**: The `secrets` and `copyright` commands parse `.gitignore` for directory exclusion. When `.gitignore` is missing, a built-in fallback list is used (`node_modules`, `.git`, `dist`, `build`, `.next`, `target`, `__pycache__`, `.venv`, `venv`, `vendor`, `.turbo`, `coverage`).
-- **OSV Scanner config**: If `osv-scanner.toml` exists at the project root, it is passed automatically to the `audit` command.
+- **Gitignore integration**: The `scan secrets` and `scan copyright` commands parse `.gitignore` for directory exclusion. When `.gitignore` is missing, a built-in fallback list is used (`node_modules`, `.git`, `dist`, `build`, `.next`, `target`, `__pycache__`, `.venv`, `venv`, `vendor`, `.turbo`, `coverage`).
+- **OSV Scanner config**: If `osv-scanner.toml` exists at the project root, it is passed automatically to the `scan audit` command.
 - **Secrets allowlist**: Put one entry per line in `.secretsignore` at the repository root, or pass another file via `--allowlist`. `path::pattern` excuses lines containing `pattern` in files whose path contains `path`, which must hold a `/` or `.` or be a whole file name. A bare `pattern` excuses any line or file path containing it, in `--history` too. The allowlist file itself is not scanned, so never put a real credential in it.
 - **Changesets**: Version changesets are stored as markdown files in `.changesets/` at the repository root.
 

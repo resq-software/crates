@@ -84,7 +84,7 @@ cargo build --release -p resq-bin
 # target/release/resq-bin
 
 # Or install directly
-cargo install --path resq-bin
+cargo install --path crates/resq-bin
 ```
 
 ### System Requirements
@@ -112,7 +112,7 @@ cargo install --path resq-bin
 | `--plain` | `false` | Emit a human-readable non-interactive report. Mutually exclusive with `--json` and `--tui`. |
 | `--json` | `false` | Emit a structured JSON report. Mutually exclusive with `--plain` and `--tui`. |
 
-When none of `--tui`, `--plain`, or `--json` is specified, the output mode is determined automatically: TUI if stdout is a terminal, plain text otherwise.
+When none of `--tui`, `--plain`, or `--json` is specified, `output` from the configuration file is used. If that is not set either, the output is the TUI if stdout is a terminal and plain text otherwise.
 
 ## Usage Examples
 
@@ -264,7 +264,7 @@ resq-bin reads an optional TOML configuration file. By default it looks for `.re
 ### Format
 
 ```toml
-# All fields are optional. CLI flags override config values.
+# All fields are optional. See below for how CLI flags combine with them.
 
 # Recurse into subdirectories in --dir mode
 recursive = true
@@ -291,7 +291,9 @@ rebuild_cache = false
 cache_dir = "/tmp/resq-cache"
 ```
 
-CLI flags always take precedence over configuration file values.
+`--ext`, `--max-functions`, `--json`, `--plain` and `--tui` take precedence over the configuration file, with one exception: `output = "json"` always produces JSON, even with `--plain` or `--tui`.
+
+`--recursive`, `--no-disasm`, `--no-cache` and `--rebuild-cache` can only turn an option on. No flag turns off an option that the file sets to `true`.
 
 ## JSON Output Format
 
