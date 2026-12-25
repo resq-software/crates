@@ -27,7 +27,6 @@ name = "resq-clean"
 path = "src/main.rs"
 
 [dependencies]
-ignore = { workspace = true }
 walkdir = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }

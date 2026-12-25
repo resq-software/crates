@@ -282,16 +282,16 @@ pub async fn run(args: CommitArgs) -> Result<()> {
     let truncated = resq_ai::truncate_to_budget(&diff, args.max_diff);
     let recent = get_recent_commits();
 
-    // 3. Load AI config with CLI overrides
-    let mut config = resq_ai::load_config()?;
-    if let Some(ref p) = args.provider {
-        config.provider = match p.to_lowercase().as_str() {
-            "anthropic" => resq_ai::Provider::Anthropic,
-            "openai" => resq_ai::Provider::OpenAi,
-            "gemini" => resq_ai::Provider::Gemini,
-            other => bail!("Unknown provider: {other}. Use: anthropic, openai, gemini"),
-        };
-    }
+    // 3. Load AI config with CLI overrides. The provider comes first: it decides
+    // which API key is read and where that key is sent.
+    let provider = match args.provider.as_deref().map(str::to_lowercase).as_deref() {
+        None => None,
+        Some("anthropic") => Some(resq_ai::Provider::Anthropic),
+        Some("openai") => Some(resq_ai::Provider::OpenAi),
+        Some("gemini") => Some(resq_ai::Provider::Gemini),
+        Some(other) => bail!("Unknown provider: {other}. Use: anthropic, openai, gemini"),
+    };
+    let mut config = resq_ai::load_config_for(provider)?;
     if let Some(ref m) = args.model {
         config.model = m.clone();
     }

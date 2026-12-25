@@ -1,6 +1,5 @@
 /*
- * Copyright 2026 ResQ
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright 2026 ResQ Systems, Inc.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -29,6 +28,6 @@ mod openai;
 mod provider;
 mod token;
 
-pub use config::{load_config, AiConfig};
+pub use config::{load_config, load_config_for, AiConfig};
 pub use provider::{complete, Provider};
 pub use token::{estimate_tokens, truncate_to_budget};
