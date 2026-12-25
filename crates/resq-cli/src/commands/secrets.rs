@@ -70,11 +70,11 @@ pub struct SecretsArgs {
     #[arg(long)]
     pub staged: bool,
 
-    /// Also scan git history (every commit on any ref); a finding fails the scan
+    /// Also scan git history (every branch, tag and stash); a finding fails the scan
     #[arg(long)]
     pub history: bool,
 
-    /// Limit history to commits after a commit (up to HEAD) or a date on any ref (e.g. "v1.0.0", "30 days ago")
+    /// Limit history to commits after a commit (up to HEAD) or, on every branch, tag and stash, after a date (e.g. "v1.0.0", "30 days ago")
     #[arg(long)]
     pub since: Option<String>,
 }
@@ -757,6 +757,23 @@ fn read_for_scan(root: &Path, file: &Path, listing: Listing) -> Result<Vec<u8>> 
     git_stdout(root, &["cat-file", "blob", &format!(":0:{rel}")])
 }
 
+/// The `git log` arguments for every branch, tag and stash. `--all` reaches only
+/// the newest stash; the older ones are listed in its reflog.
+fn every_ref_args(root: &Path) -> Result<Vec<String>> {
+    let mut args = vec!["--all".to_string()];
+    let has_stash = Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet", "refs/stash"])
+        .current_dir(root)
+        .output()?
+        .status
+        .success();
+    if has_stash {
+        let stashes = git_stdout(root, &["rev-list", "--walk-reflogs", "refs/stash", "--"])?;
+        args.extend(String::from_utf8_lossy(&stashes).lines().map(String::from));
+    }
+    Ok(args)
+}
+
 /// The `git log` arguments that limit history to what came after `since`: the
 /// range up to HEAD for a commit, every ref for a date. Git reads a date it
 /// cannot parse as "now", which would scan nothing, so anything that is
@@ -778,7 +795,9 @@ fn since_args(root: &Path, since: &str) -> Result<Vec<String>> {
         r"|last[ ._](week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday))$",
     ))?;
     if date.is_match(since.trim()) {
-        return Ok(vec!["--all".into(), format!("--since={since}")]);
+        let mut args = every_ref_args(root)?;
+        args.push(format!("--since={since}"));
+        return Ok(args);
     }
     anyhow::bail!("--since '{since}' is neither a commit nor a date")
 }
@@ -797,14 +816,18 @@ struct AddedLine {
 fn get_history_diffs(root: &Path, since: Option<&str>) -> Result<Vec<(String, Vec<AddedLine>)>> {
     let range = match since {
         Some(since) => since_args(root, since)?,
-        None => vec!["--all".into()],
+        None => every_ref_args(root)?,
     };
     let mut cmd = Command::new("git");
     // The user's config can change what is printed below, and it is parsed.
     cmd.args(["-c", "core.quotePath=false"]);
     cmd.args(["-c", "diff.relative=false", "-c", "log.showRoot=true"]);
-    // `R`: a rename that also edits the file adds lines too.
-    cmd.args(["log", "--format=%H", "-p", "--diff-filter=ACMR"]);
+    // `-c`: a merge has no diff without it. It shows a merge against all its
+    // parents, and `parse_history` keeps the lines that are in none of them; the
+    // commits that made the others are scanned anyway. A stash is a merge too.
+    // `R`: a rename that also edits the file adds lines too. `T`: so does a
+    // file that replaces a symlink.
+    cmd.args(["log", "--format=%H", "-p", "-c", "--diff-filter=ACMRT"]);
     cmd.args(["--src-prefix=a/", "--dst-prefix=b/"]);
     cmd.arg("--no-color");
     cmd.args(&range);
@@ -857,7 +880,8 @@ fn relative_to_prefix(path: &str, prefix: &str) -> String {
     )
 }
 
-/// First line of the new file in a hunk header, `@@ -1,2 +3,4 @@`.
+/// First line of the new file in a hunk header: `@@ -1,2 +3,4 @@`, or for a
+/// merge `@@@ -1,2 -1,2 +3,4 @@@`.
 fn hunk_start(header: &str) -> usize {
     header
         .split_once(" +")
@@ -873,15 +897,19 @@ fn parse_history(log: &str) -> Vec<(String, Vec<AddedLine>)> {
     // that looks like `+++ b/x` is added text.
     let mut in_hunk = false;
     let mut number = 0;
+    // Each line of a hunk starts with one mark per parent of the commit.
+    let mut parents = 1;
 
     for line in log.lines() {
         if line.len() == 40 && line.chars().all(|c| c.is_ascii_hexdigit()) {
             result.push((line.to_string(), Vec::new()));
-        } else if line.starts_with("diff --git ") {
+            in_hunk = false;
+        } else if line.starts_with("diff --git ") || line.starts_with("diff --combined ") {
             in_hunk = false;
             path.clear();
-        } else if line.starts_with("@@ ") {
+        } else if line.starts_with("@@") {
             in_hunk = true;
+            parents = line.bytes().take_while(|b| *b == b'@').count() - 1;
             number = hunk_start(line);
         } else if !in_hunk {
             if let Some(name) = line.strip_prefix("+++ ") {
@@ -890,16 +918,21 @@ fn parse_history(log: &str) -> Vec<(String, Vec<AddedLine>)> {
                 let name = name.trim_end_matches('\t').trim_matches('"');
                 path = name.strip_prefix("b/").unwrap_or(name).to_string();
             }
-        } else if let Some(text) = line.strip_prefix('+') {
-            if let Some((_, added)) = result.last_mut() {
-                added.push(AddedLine {
-                    path: path.clone(),
-                    number,
-                    text: text.to_string(),
-                });
+        } else if !line.starts_with('\\') {
+            // Git can print an empty line without its marks.
+            let (marks, text) = line.split_at_checked(parents).unwrap_or((" ", ""));
+            if marks.contains('-') {
+                continue;
             }
-            number += 1;
-        } else if !line.starts_with(['-', '\\']) {
+            if marks.bytes().all(|b| b == b'+') {
+                if let Some((_, added)) = result.last_mut() {
+                    added.push(AddedLine {
+                        path: path.clone(),
+                        number,
+                        text: text.to_string(),
+                    });
+                }
+            }
             number += 1;
         }
     }
@@ -1517,6 +1550,34 @@ mod tests {
         let files = get_git_files(root, true)?;
         assert_eq!(files, vec![root.join("a.txt")]);
         Ok(())
+    }
+
+    #[test]
+    fn history_keeps_only_the_lines_a_merge_added_itself() {
+        let hash = "a".repeat(40);
+        let log = format!(
+            "{hash}\n\n\
+             diff --combined f\nindex 1,2..3\n--- a/f\n+++ b/f\n\
+             @@@ -1,3 -1,3 +10,5 @@@\n  same\n+ from two\n -gone\n++merged\n +from one\n- old\n++last\n\
+             diff --combined g\nnew file mode 100644\n--- /dev/null\n+++ b/g\n\
+             @@@@ -1,0 -1,0 -1,0 +1,2 @@@@\n++ in the third parent\n++++in none\n"
+        );
+        let added = |path: &str, number, text: &str| AddedLine {
+            path: path.to_string(),
+            number,
+            text: text.to_string(),
+        };
+        assert_eq!(
+            parse_history(&log),
+            vec![(
+                hash,
+                vec![
+                    added("f", 12, "merged"),
+                    added("f", 14, "last"),
+                    added("g", 2, "+in none"),
+                ]
+            )]
+        );
     }
 
     #[test]

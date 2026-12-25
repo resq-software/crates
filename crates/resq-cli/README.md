@@ -217,8 +217,8 @@ Scans source files for hardcoded credentials, API keys, private keys, tokens, an
 | `-v` | `bool` | `false` | Show progress and a redacted excerpt of each finding |
 | `--allowlist <FILE>` | `PathBuf` | none | Path to allowlist file, one entry per line: `pattern` or `path::pattern` |
 | `--staged` | `bool` | `false` | Scan only staged git changes (for pre-commit hook) |
-| `--history` | `bool` | `false` | Also scan git history (every commit on every branch and tag, except changes made only in a merge commit); a finding fails the scan |
-| `--since <REV>` | `String` | none | Limit the history scan. A commit or tag (e.g. `"v1.0.0"`) covers the commits after it up to `HEAD`; a date (e.g. `"30 days ago"`) covers every branch and tag |
+| `--history` | `bool` | `false` | Also scan git history (every commit on every branch and tag, and every stash); a finding fails the scan |
+| `--since <REV>` | `String` | none | Limit the history scan. A commit or tag (e.g. `"v1.0.0"`) covers the commits after it up to `HEAD`; a date (e.g. `"30 days ago"`) covers every branch, tag and stash |
 
 #### Examples
 
