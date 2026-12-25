@@ -1,3 +1,19 @@
+<!--
+  Copyright 2026 ResQ Systems, Inc.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+
 # ResQ Crates
 
 [![CI](https://img.shields.io/github/actions/workflow/status/resq-software/crates/ci.yml?branch=master&label=ci&style=flat-square)](https://github.com/resq-software/crates/actions)
@@ -8,7 +24,7 @@
 [![resq-tui](https://img.shields.io/crates/v/resq-tui?style=flat-square&label=resq-tui)](https://crates.io/crates/resq-tui)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square)](LICENSE)
 
-> A comprehensive Rust CLI/TUI toolset and DSA library for the ResQ autonomous drone platform.
+> Rust developer tools and a data-structures library from ResQ Systems.
 
 ## Overview
 
@@ -88,7 +104,7 @@ All tools are accessible through the unified `resq` binary, or can be installed 
 
 ## resq-dsa
 
-Production-grade data structures and algorithms with **zero external dependencies**. Supports `no_std` environments with the `alloc` crate.
+Data structures and algorithms with **zero external dependencies**. Supports `no_std` environments with the `alloc` crate.
 
 ```sh
 cargo add resq-dsa

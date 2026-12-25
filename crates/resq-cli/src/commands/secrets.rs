@@ -370,8 +370,8 @@ fn build_rules() -> Vec<Rule> {
             r"-----BEGIN ENCRYPTED PRIVATE KEY-----",
             None,
         ),
-        // ── Blockchain / Crypto ──────────────────────────────────────────────
-        // WIF format private keys (Bitcoin / Neo N3 WIF)
+        // ── Cryptocurrency Keys ──────────────────────────────────────────────
+        // WIF format private keys
         (
             "WIF Private Key",
             r"\b[5KLc][1-9A-HJ-NP-Za-km-z]{50,51}\b",

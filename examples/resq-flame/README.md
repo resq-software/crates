@@ -1,3 +1,19 @@
+<!--
+  Copyright 2026 ResQ Systems, Inc.
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+
 # resq-flame Examples
 
 CPU flame graph profiler that generates interactive SVG visualizations.
@@ -43,29 +59,28 @@ xdg-open flamegraph.svg  # Linux
 cargo run -p resq-flame
 ```
 
-The **`Coordination HCE`** target is the implemented engine — selecting it runs the
-same HCE profile as Method C. The `api` / `python` / `perf` targets are not wired
+The **`Node.js/Bun service`** target is the implemented engine — selecting it runs the
+same profile as Method C. The `rust` / `python` / `perf` targets are not wired
 up yet and exit with a clear "not yet implemented" message rather than pretending
 to succeed.
 
-**Method C: resq-flame HCE subcommand (profiles the coordination-hce service)**
+**Method C: resq-flame `node` subcommand (profiles a Node.js or Bun service)**
 
-`resq-flame hce` POSTs to the service's `/admin/cpu-profile`, folds the returned
+`resq-flame node` POSTs to the service's `/admin/cpu-profile`, folds the returned
 V8 CPU profile into stack-collapse format, and writes an interactive SVG. It needs
 a credential and a service under load during the sampling window.
 
 ```bash
-# Admin routes require auth: set a Bearer JWT *or* an x-api-key.
+# The command needs a credential: a Bearer JWT *or* an x-api-key.
 export RESQ_TOKEN="<a valid bearer JWT>"      # preferred
 # export RESQ_API_KEY="<an x-api-key>"        # alternative
 
-# With a coordination-hce service running, drive traffic against it in another
-# terminal, then:
-cargo run -p resq-flame -- hce --url http://localhost:5000 --duration 5000 --open
+# With the service running, send traffic to it from another terminal, then:
+cargo run -p resq-flame -- node --url http://localhost:5000 --duration 5000 --open
 ```
 
 Without `RESQ_TOKEN` or `RESQ_API_KEY` the command exits with
-`no HCE credentials — set RESQ_TOKEN (a Bearer JWT) or RESQ_API_KEY (an x-api-key)`.
+`no credentials — set RESQ_TOKEN (a Bearer JWT) or RESQ_API_KEY (an x-api-key)`.
 If the service is idle during the window the profile has no samples and the command
 tells you to generate load and retry — it never writes an empty flame graph.
 

@@ -1,4 +1,4 @@
-# Copyright 2026 ResQ
+# Copyright 2026 ResQ Systems, Inc.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -17,9 +17,9 @@ name = "resq-perf"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Real-time CPU and memory performance TUI for ResQ platform"
+description = "Real-time memory and latency dashboard for services that report heap statistics as JSON"
 repository.workspace = true
-keywords = ["tui", "performance", "monitoring", "cpu", "resq"]
+keywords = ["tui", "performance", "monitoring", "memory", "resq"]
 categories = ["command-line-interface", "command-line-utilities"]
 
 [[bin]]

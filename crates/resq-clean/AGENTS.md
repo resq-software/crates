@@ -1,7 +1,7 @@
 # resq-clean — Agent Guide
 
 ## Mission
-Visual workspace cleaner for ResQ. Analyzes build artifacts and gitignored files to help developers reclaim disk space and maintain a clean repository.
+Visual workspace cleaner from ResQ Systems. Analyzes build artifacts and gitignored files to help developers reclaim disk space and maintain a clean repository.
 
 ## Stack
 - Runtime: Rust

@@ -19,22 +19,19 @@
 [![Crates.io](https://img.shields.io/crates/v/resq-cli.svg)](https://crates.io/crates/resq-cli)
 [![License](https://img.shields.io/crates/l/resq-cli.svg)](LICENSE)
 
-Unified developer CLI for the ResQ platform. Provides commands for license header management, security auditing, secret scanning, dependency cost analysis, image placeholder generation, documentation export, monorepo versioning, and launching a suite of interactive TUI tools.
+Developer command-line tool from ResQ Systems. Provides commands for license headers, secret scanning, dependency audits, code formatting, git hooks, commit messages and monorepo versioning, and launches terminal tools for performance monitoring, workspace cleanup and binary analysis.
 
 ## Overview
 
-`resq` is the single entry point for all ResQ developer tooling. It wraps standalone TUI applications (logs, health, deploy, perf, clean, asm) and provides built-in commands for CI workflows, pre-commit hooks, and repository maintenance.
+`resq` wraps standalone TUI applications (perf, clean, asm) and provides built-in commands for CI workflows, pre-commit hooks, and repository maintenance.
 
 ```mermaid
 graph TD
     resq["resq (CLI)"]
 
     resq --> copyright["copyright"]
-    resq --> lqip["lqip"]
     resq --> audit["audit"]
-    resq --> cost["cost"]
     resq --> secrets["secrets"]
-    resq --> tree_shake["tree-shake"]
     resq --> pre_commit["pre-commit"]
 
     resq --> dev["dev"]
@@ -58,9 +55,6 @@ graph TD
     style dev fill:#7c3aed,color:#fff
     style version fill:#7c3aed,color:#fff
     style explore fill:#059669,color:#fff
-    style logs fill:#059669,color:#fff
-    style health fill:#059669,color:#fff
-    style deploy fill:#059669,color:#fff
     style clean fill:#059669,color:#fff
     style asm fill:#059669,color:#fff
 ```
@@ -89,10 +83,7 @@ The following workspace aliases are defined in `.cargo/config.toml`:
 | Alias             | Maps to              |
 | ----------------- | -------------------- |
 | `cargo resq`      | `resq`               |
-| `cargo health`    | `resq health`        |
-| `cargo logs`      | `resq logs`          |
 | `cargo perf`      | `resq explore`       |
-| `cargo deploy`    | `resq deploy`        |
 | `cargo cleanup`   | `resq clean`         |
 | `cargo bin`       | `resq asm`           |
 | `cargo check-all` | workspace check      |
@@ -149,38 +140,6 @@ resq copyright --glob "crates/**/*.rs"
 
 ---
 
-### `lqip` -- Low-Quality Image Placeholders
-
-Generates tiny base64-encoded data URIs from images for use as blur-up placeholders in web applications. Supports JPEG, PNG, and WebP formats.
-
-#### Arguments
-
-| Flag / Option | Type | Default | Description |
-| --- | --- | --- | --- |
-| `-t, --target <PATH>` | `String` | *required* | Directory or file to process |
-| `--width <PX>` | `u32` | `20` | Width of the generated LQIP in pixels |
-| `--height <PX>` | `u32` | `15` | Height of the generated LQIP in pixels |
-| `-r, --recursive` | `bool` | `false` | Recursively search directories for images |
-| `--format <FORMAT>` | `String` | `text` | Output format: `text` or `json` |
-
-#### Examples
-
-```bash
-# Single image -- prints data URI
-resq lqip --target hero.jpg
-
-# Directory of images -- text list
-resq lqip --target public/images/
-
-# Recursive with JSON output
-resq lqip --target public/ --recursive --format json
-
-# Custom dimensions
-resq lqip --target photo.png --width 32 --height 24
-```
-
----
-
 ### `audit` -- Security & Quality Audit
 
 Three-pass security and quality sweep covering all language ecosystems. Runs Google OSV Scanner (cross-ecosystem), npm audit-ci, and React Doctor.
@@ -222,33 +181,6 @@ resq audit --skip-osv --skip-npm --react-min-score 90 --react-diff main
 
 ---
 
-### `cost` -- Dependency Size Analysis
-
-Fetches package sizes from registries (npm, crates.io, PyPI) and categorizes dependencies by download footprint into high (>10 MB), medium (1-10 MB), and low (<1 MB) buckets. Results are saved as JSON files.
-
-#### Arguments
-
-| Flag / Option | Type | Default | Description |
-| --- | --- | --- | --- |
-| `--root <DIR>` | `PathBuf` | `.` | Root directory containing project manifest |
-| `--output <DIR>` | `PathBuf` | `scripts/out` | Output directory for result JSON files |
-| `--project-type <TYPE>` | `String` | auto-detected | Force a specific project type: `node`, `rust`, `python` |
-
-#### Examples
-
-```bash
-# Auto-detect project type and analyze
-resq cost
-
-# Analyze a specific project directory
-resq cost --root services/coordination-hce
-
-# Force Rust analysis and custom output
-resq cost --project-type rust --output reports/deps
-```
-
----
-
 ### `secrets` -- Secret Scanner
 
 Scans source files for hardcoded credentials, API keys, private keys, tokens, and high-entropy strings. Uses pattern matching with entropy analysis (Shannon entropy with charset-specific thresholds for hex, base64, and alphanumeric strings) and Aho-Corasick multi-pattern matching for performance.
@@ -279,22 +211,6 @@ resq secrets --history --since "v1.0.0" --allowlist .secrets-allowlist
 
 # Show a redacted excerpt of each finding
 resq secrets -v
-```
-
----
-
-### `tree-shake` -- TypeScript Dead Code Removal
-
-Runs [`tsr`](https://github.com/line/ts-remove-unused) to remove unused TypeScript exports from project entry points. Requires `bun` to be installed.
-
-#### Arguments
-
-This command takes no arguments.
-
-#### Examples
-
-```bash
-resq tree-shake
 ```
 
 ---
@@ -449,29 +365,58 @@ resq version check
 
 ---
 
-### `docs` -- Documentation Export
+### `docs` -- API Spec Export
 
-Exports and publishes OpenAPI specifications from the Infrastructure API and Coordination HCE services.
+Runs the commands you list to export API specs, such as OpenAPI files, and can upload the results to a GitHub repository. It works with any language or framework, because each spec names its own command.
+
+#### Configuration
+
+Add `.resq/docs.toml` to the project root, which is the top folder of the git repository:
+
+```toml
+publish_to = "your-org/your-docs"
+
+[[spec]]
+name = "orders"
+dir = "services/orders"
+command = ["npm", "run", "export-openapi", "--", "{output}"]
+output = "build/orders.json"
+publish_path = "specs/orders.json"
+```
+
+| Key | Required | Description |
+| --- | --- | --- |
+| `publish_to` | with `--publish` | GitHub repository that receives the specs, as `owner/name` |
+| `name` | yes | Name shown in the output |
+| `dir` | no | Folder the command runs in (default: project root) |
+| `command` | yes | Program and arguments, run without a shell; `{output}` becomes the absolute path of `output` |
+| `output` | yes | File the command writes; it must be written on every run |
+| `publish_path` | no | Path of the file in `publish_to`; without it the spec is only exported |
+
+`dir` and `output` are relative to the project root. The commands run as you, so check this file before you run `resq docs` in a project you don't trust.
 
 #### Arguments
 
 | Flag / Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `-e, --export-only` | `bool` | `false` | Only export specs locally without publishing |
-| `-p, --publish` | `bool` | `false` | Publish specifications to the documentation repository via GitHub API |
-| `--dry-run` | `bool` | `false` | Show what would be done without executing |
+| `-c, --config <FILE>` | `PathBuf` | `.resq/docs.toml` | Config file that lists the specs |
+| `-e, --export-only` | `bool` | `false` | Only export the specs, even when `--publish` is given |
+| `-p, --publish` | `bool` | `false` | Upload the exported specs to `publish_to` |
+| `--dry-run` | `bool` | `false` | Show what would be run and uploaded, without doing it |
+
+`--publish` needs the [GitHub CLI](https://cli.github.com) (`gh`), signed in with write access. Each file becomes one commit on the repository's default branch. Nothing is uploaded if an export fails.
 
 #### Examples
 
 ```bash
-# Export specs locally
-resq docs --export-only
+# Export the specs
+resq docs
 
-# Export and publish to GitHub
+# Export them, then upload them
 resq docs --publish
 
-# Preview what would happen
-resq docs --dry-run
+# Preview both steps
+resq docs --publish --dry-run
 ```
 
 ---
