@@ -109,12 +109,21 @@ jobs:
         #
         # A failure stops the run. The sync step replaces the whole
         # target directory, so falling back to stubs here would delete
-        # the published reference of every library crate.
+        # published reference pages. cargo-doc-md also exits 0 when
+        # single crates fail, so check that every library has output.
         run: |
+          set -euo pipefail
           cargo +nightly doc-md --workspace --no-deps
-          if [ -d target/doc-md ]; then
-            ls target/doc-md
-          fi
+          libs="$(cargo +nightly metadata --no-deps --format-version 1 | jq -r '
+            .packages[].targets[]
+            | select(.kind | any(. == "lib" or . == "rlib" or . == "proc-macro"))
+            | .name | gsub("-"; "_")')"
+          for lib in $libs; do
+            if [ ! -d "target/doc-md/$lib" ]; then
+              echo "::error::no API reference was generated for $lib"
+              exit 1
+            fi
+          done
 
       - name: Generate per-crate pages (rustdoc + README fallback)
         # For each crate in `crates/*`:
@@ -181,10 +190,13 @@ jobs:
           blob_ref = os.environ.get("DOCS_REF_NAME") or "master"
           repo_url = f"https://github.com/{repo}"
 
+          # Each character of a label can match in one way only. With two
+          # ways, an unclosed `[` before many links takes forever.
           link_re = re.compile(
               r"(?P<bang>!?)\["
-              r"(?P<label>(?:[^\[\]]|!?\[[^\]]*\](?:\([^)]*\))?)*)"
-              r"\]\(\s*(?P<url>[^)\s]+)(?P<title>\s+\"[^\"]*\")?\s*\)"
+              r"(?P<label>(?:[^\[\]]|\[[^\[\]]*\])*)"
+              r"\]\(\s*(?P<url>[^)\s]+)"
+              r"(?P<title>\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)"
           )
           # The licence badge must point at this repository's LICENSE,
           # whatever URL the README carries.
