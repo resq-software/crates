@@ -1,6 +1,5 @@
 /*
- * Copyright 2026 ResQ
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright 2026 ResQ Systems, Inc.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -71,12 +70,14 @@ impl Provider {
 ///
 /// # Errors
 ///
-/// Returns an error on network failure, auth failure, or empty response.
+/// Returns an error on network failure, auth failure, or empty response, and
+/// before sending anything if the API key belongs to another provider.
 pub async fn complete(
     config: &super::AiConfig,
     system: &str,
     user: &str,
 ) -> anyhow::Result<String> {
+    config.ensure_key_matches()?;
     let client = reqwest::Client::new();
     match config.provider {
         Provider::Anthropic => crate::anthropic::complete(&client, config, system, user).await,

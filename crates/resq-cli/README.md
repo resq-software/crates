@@ -402,7 +402,7 @@ Set the key for your provider: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_
 | `-s, --scope <SCOPE>` | `String` | none | Hint for the commit scope (e.g. `auth`, `ui`) |
 | `--yes` | `bool` | `false` | Commit with the first suggestion without asking |
 | `--dry-run` | `bool` | `false` | Print the suggestions without committing |
-| `--provider <PROVIDER>` | `String` | configured provider | Provider for this run. It does not change which API key is read, so set `RESQ_AI_PROVIDER` instead |
+| `--provider <PROVIDER>` | `String` | configured provider | Provider for this run. It uses that provider's API key, and ignores a model that is configured for another provider |
 | `--model <MODEL>` | `String` | provider's default | Model for this run |
 | `--timeout <SECONDS>` | `u64` | `30` | Request timeout |
 | `-v` | `bool` | `false` | Show the system prompt, the estimated size of the message that holds your diff, and the raw response. It does not print the diff |
@@ -589,6 +589,7 @@ resq tui asm --dir . --recursive --json --max-functions 100
 | `GH_TOKEN` / `GITHUB_TOKEN` | `docs --publish` | GitHub API authentication for publishing specs |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` | `commit` | API key for the provider in use |
 | `RESQ_AI_PROVIDER` / `RESQ_AI_MODEL` | `commit` | Provider and model to use |
+| `RESQ_AI_BASE_URL` | `commit` | HTTPS address to use instead of the provider's own. Set `RESQ_AI_PROVIDER` with it: the command stops if the address is set for one provider and the run uses another |
 
 The `pre-commit` and `scan audit` commands shell out to external tools (`osv-scanner`, `bun`, `npx`, `audit-ci`, `react-doctor`) which may read their own environment variables.
 
