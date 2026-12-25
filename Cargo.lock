@@ -2022,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "resq-ai"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "dirs",
@@ -2035,7 +2035,7 @@ dependencies = [
 
 [[package]]
 name = "resq-bin"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "capstone",
@@ -2054,7 +2054,7 @@ dependencies = [
 
 [[package]]
 name = "resq-clean"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2067,7 +2067,7 @@ dependencies = [
 
 [[package]]
 name = "resq-cli"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -2106,7 +2106,7 @@ dependencies = [
 
 [[package]]
 name = "resq-flame"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2124,7 +2124,7 @@ dependencies = [
 
 [[package]]
 name = "resq-perf"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "clap",

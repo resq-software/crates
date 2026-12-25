@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.1](https://github.com/resq-software/crates/releases/tag/resq-clean-v0.2.1) - 2026-12-25
+
+### Fixed
+
+- Keep protected files in resq-clean, match API keys to providers, scan merge commits ([#324](https://github.com/resq-software/crates/pull/324))
+
+
 ## [0.2.0](https://github.com/resq-software/crates/releases/tag/resq-clean-v0.2.0) - 2026-12-25
 
 ### Added
