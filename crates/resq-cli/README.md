@@ -403,7 +403,7 @@ Set the key for your provider: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `GEMINI_
 | `--yes` | `bool` | `false` | Commit with the first suggestion without asking |
 | `--dry-run` | `bool` | `false` | Print the suggestions without committing |
 | `--provider <PROVIDER>` | `String` | configured provider | Provider for this run. It uses that provider's API key, and ignores a model that is configured for another provider |
-| `--model <MODEL>` | `String` | provider's default | Model for this run |
+| `--model <MODEL>` | `String` | configured model, or else the provider's default | Model for this run. To configure one, set `RESQ_AI_MODEL`, or `model` in the project's `.resq/ai.toml` or in `~/.resq/ai.toml`; the command uses the first one it finds, in that order |
 | `--timeout <SECONDS>` | `u64` | `30` | Request timeout |
 | `-v` | `bool` | `false` | Show the system prompt, the estimated size of the message that holds your diff, and the raw response. It does not print the diff |
 
