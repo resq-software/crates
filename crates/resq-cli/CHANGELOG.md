@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.0](https://github.com/resq-software/crates/releases/tag/resq-cli-v0.6.0) - 2026-12-25
+
+### Added
+
+- Make resq docs configurable and rename a resq-flame command ([#321](https://github.com/resq-software/crates/pull/321))
+
+### Fixed
+
+- *(copyright)* Never stamp above a markdown frontmatter fence ([#318](https://github.com/resq-software/crates/pull/318))
+- *(copyright)* Never stamp generated files ([#316](https://github.com/resq-software/crates/pull/316))
+- *(hooks)* Two real LFS-guard defects and a comment that lies about fail-closed ([#315](https://github.com/resq-software/crates/pull/315))
+
+
 ## [0.5.7](https://github.com/resq-software/crates/releases/tag/resq-cli-v0.5.7) - 2026-12-24
 
 ### Fixed
