@@ -1,4 +1,4 @@
-# Copyright 2026 ResQ
+# Copyright 2026 ResQ Systems, Inc.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -18,8 +18,9 @@ members = [
 ]
 resolver = "2"
 
+# No shared `version`: release-plz raises every package that inherits one when
+# any of them is released, even a package with no changes of its own.
 [workspace.package]
-version = "0.2.1"
 license = "Apache-2.0"
 edition = "2021"
 repository = "https://github.com/resq-software/crates"

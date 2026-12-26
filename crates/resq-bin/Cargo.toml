@@ -14,7 +14,7 @@
 
 [package]
 name = "resq-bin"
-version.workspace = true
+version = "0.2.1"
 edition.workspace = true
 license.workspace = true
 description = "Terminal tool for inspecting compiled binaries: symbols, sections and disassembly"
