@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   rust:
-    uses: resq-software/.github/.github/workflows/rust-ci.yml@5261ae18b661fcfc4afb4e84b88565d4e7791a7f
+    uses: resq-software/.github/.github/workflows/rust-ci.yml@8641e0e03525fc5f554b3e3855570ea600d75185
     with:
       toolchain: stable
       run-fmt: true
