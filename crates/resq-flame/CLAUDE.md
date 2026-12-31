@@ -1,11 +1,11 @@
 # resq-flame — Agent Guide
 
 ## Mission
-SVG CPU flame graph profiler for ResQ services. Provides an interactive TUI for selecting profiling targets and subcommands to profile specific environments, piping the output through `inferno-flamegraph`.
+SVG CPU flame graph profiler from ResQ Systems. Provides an interactive TUI for selecting profiling targets and a `node` subcommand for scripted profiling, and renders the output with the `inferno` library.
 
 ## Stack
 - Runtime: Rust
-- Profiling engines: `inferno`, `py-spy`, `perf`
+- Profiling engine: V8 `.cpuprofile` over HTTP, rendered with `inferno`
 - UI: Ratatui + Crossterm
 - CLI: Clap
 - Shared UI: `resq-tui`
@@ -27,7 +27,7 @@ cargo test -p resq-flame
 - `AGENTS.md` is the source of truth for the local `CLAUDE.md` mirror — never edit `CLAUDE.md` directly.
 
 ## Safety
-- Ensure that external profiler binaries (`py-spy`, `perf`) are handled gracefully if missing.
+- Targets that are not available yet must stop with a clear "not yet implemented" error.
 - Be cautious when profiling production environments — use reasonable durations.
 
 ## Workflow

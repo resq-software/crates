@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.5](https://github.com/resq-software/crates/releases/tag/resq-ai-v0.1.5) - 2026-12-25
+
+### Fixed
+
+- Keep protected files in resq-clean, match API keys to providers, scan merge commits ([#324](https://github.com/resq-software/crates/pull/324))
+
+
 ## [0.1.4](https://github.com/resq-software/crates/releases/tag/resq-ai-v0.1.4) - 2026-10-01
 
 ### Miscellaneous

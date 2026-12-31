@@ -1,6 +1,5 @@
 /*
- * Copyright 2026 ResQ
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright 2026 ResQ Systems, Inc.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -28,7 +27,7 @@
 //! # `ResQ` Performance Monitor TUI v2.0
 //!
 //! Enhanced real-time performance diagnostics dashboard built with Ratatui.
-//! Polls the coordination-hce `/status` endpoint for metrics.
+//! Polls a service's `/status` endpoint for metrics.
 //!
 //! Usage:
 //!   cargo perf -- [URL] [--refresh-ms MILLISECONDS]
@@ -70,7 +69,7 @@ use resq_tui::ratatui::{
 use serde::Deserialize;
 
 // ---------------------------------------------------------------------------
-// Metrics Data Structures (matches HCE /status endpoint output)
+// Metrics Data Structures (match the /status endpoint output)
 // ---------------------------------------------------------------------------
 
 #[allow(dead_code)]
@@ -470,7 +469,7 @@ fn draw_waiting(frame: &mut Frame, app: &App, area: Rect) {
     let mut lines = vec![
         Line::from(""),
         Line::from(Span::styled(
-            "Waiting for HCE service...",
+            "Waiting for the service...",
             Style::default().fg(Color::Yellow).bold(),
         )),
         Line::from(""),
@@ -513,7 +512,7 @@ fn draw_waiting(frame: &mut Frame, app: &App, area: Rect) {
 
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "Start HCE: cd services/coordination-hce && bun dev",
+        "Start the service, or pass its status address: resq-perf <URL>",
         Style::default().fg(Color::DarkGray),
     )));
 
@@ -906,10 +905,7 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
 /// CLI arguments for the performance monitor.
 #[derive(Parser)]
 #[command(name = "resq-perf")]
-#[command(
-    version,
-    about = "Real-time performance monitoring TUI for ResQ services"
-)]
+#[command(version, about = "Real-time memory and latency dashboard")]
 struct CliArgs {
     /// Service URL to monitor
     #[arg(default_value = DEFAULT_URL)]

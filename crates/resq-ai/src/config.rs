@@ -1,6 +1,5 @@
 /*
- * Copyright 2026 ResQ
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright 2026 ResQ Systems, Inc.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -33,6 +32,9 @@ pub struct AiConfig {
     pub model: String,
     /// API key (private — use `api_key()` accessor).
     api_key: String,
+    /// The provider `api_key` belongs to. `provider` is public and can be
+    /// changed after loading, which must not send the key somewhere else.
+    key_provider: Provider,
     /// Base URL override.
     pub base_url: Option<String>,
     /// Max tokens in response.
@@ -47,6 +49,18 @@ impl AiConfig {
     pub fn api_key(&self) -> &str {
         &self.api_key
     }
+
+    /// Fails if the API key belongs to a provider other than the selected one.
+    pub(crate) fn ensure_key_matches(&self) -> Result<()> {
+        if self.provider == self.key_provider {
+            return Ok(());
+        }
+        bail!(
+            "The API key is for {:?}, not {:?}. Load the config with `load_config_for`.",
+            self.key_provider,
+            self.provider
+        );
+    }
 }
 
 impl fmt::Debug for AiConfig {
@@ -55,6 +69,7 @@ impl fmt::Debug for AiConfig {
             .field("provider", &self.provider)
             .field("model", &self.model)
             .field("api_key", &"[REDACTED]")
+            .field("key_provider", &self.key_provider)
             .field("base_url", &self.base_url)
             .field("max_tokens", &self.max_tokens)
             .field("timeout_secs", &self.timeout_secs)
@@ -78,29 +93,56 @@ struct FileConfig {
 ///
 /// Returns an error if no API key is found for the selected provider.
 pub fn load_config() -> Result<AiConfig> {
-    let home_cfg = load_toml_config(home_config_path());
-    let project_cfg = load_toml_config(project_config_path());
+    load_config_for(None)
+}
 
-    let provider = match env::var("RESQ_AI_PROVIDER") {
-        Ok(s) => match s.to_lowercase().as_str() {
+/// Load config as [`load_config`] does, for `provider` if one is given.
+///
+/// The selected provider uses its own API key. A model configured for another
+/// provider is ignored.
+///
+/// # Errors
+///
+/// Returns an error if no API key is found for the selected provider, or if the
+/// base URL was set for another provider, which must not get this one's key.
+pub fn load_config_for(provider: Option<Provider>) -> Result<AiConfig> {
+    resolve_config(
+        provider,
+        load_toml_config(project_config_path()),
+        load_toml_config(home_config_path()),
+        |name| env::var(name).ok(),
+    )
+}
+
+fn resolve_config(
+    requested: Option<Provider>,
+    project_cfg: FileConfig,
+    home_cfg: FileConfig,
+    env_var: impl Fn(&str) -> Option<String>,
+) -> Result<AiConfig> {
+    let env_provider = match env_var("RESQ_AI_PROVIDER") {
+        Some(s) => Some(match s.to_lowercase().as_str() {
             "anthropic" => Provider::Anthropic,
             "openai" => Provider::OpenAi,
             "gemini" => Provider::Gemini,
             other => bail!("Unknown RESQ_AI_PROVIDER={other:?}. Use: anthropic, openai, gemini"),
-        },
-        Err(_) => project_cfg
-            .provider
-            .or(home_cfg.provider)
-            .unwrap_or(Provider::Anthropic),
+        }),
+        None => None,
     };
+    let configured = env_provider.or(project_cfg.provider).or(home_cfg.provider);
+    let provider = requested.or(configured).unwrap_or(Provider::Anthropic);
 
-    let model = env::var("RESQ_AI_MODEL")
-        .ok()
-        .or(project_cfg.model)
-        .or(home_cfg.model)
-        .unwrap_or_else(|| provider.default_model().to_string());
+    // The first model that is set, and the provider it is for: the one set in the
+    // same place, or else the configured one.
+    let configured_model = [
+        (env_var("RESQ_AI_MODEL"), env_provider),
+        (project_cfg.model, project_cfg.provider),
+        (home_cfg.model, home_cfg.provider),
+    ]
+    .into_iter()
+    .find_map(|(model, set_for)| Some((model?, set_for.or(configured))));
 
-    let api_key = env::var(provider.api_key_env_var()).with_context(|| {
+    let api_key = env_var(provider.api_key_env_var()).with_context(|| {
         format!(
             "No API key found. Set {} environment variable.",
             provider.api_key_env_var()
@@ -123,13 +165,42 @@ pub fn load_config() -> Result<AiConfig> {
     // even passed to resolve_trusted_base_url; we only note that one was present
     // so we can warn the user it was ignored.
     let project_base_url_ignored = project_cfg.base_url.is_some();
-    let base_url = resolve_trusted_base_url(env::var("RESQ_AI_BASE_URL").ok(), home_cfg.base_url);
+    let env_base_url = env_var("RESQ_AI_BASE_URL");
+    // Whose address it is comes from the same trusted sources, nearest first. The
+    // project file may select a provider, but not relabel the user's address.
+    let base_url_provider = if env_base_url.is_some() {
+        env_provider.or(home_cfg.provider)
+    } else {
+        home_cfg.provider.or(env_provider)
+    }
+    .unwrap_or(Provider::Anthropic);
+    let base_url = resolve_trusted_base_url(env_base_url, home_cfg.base_url);
     if project_base_url_ignored {
         eprintln!(
             "Warning: ignoring `base_url` from project-local .resq/ai.toml for security. \
              Set it via RESQ_AI_BASE_URL or ~/.resq/ai.toml (trusted sources only)."
         );
     }
+
+    if base_url.is_some() && base_url_provider != provider {
+        bail!(
+            "The base URL is set for {base_url_provider:?}, so the {provider:?} API key was not \
+             sent there. Set RESQ_AI_PROVIDER and RESQ_AI_BASE_URL together, or `provider` and \
+             `base_url` together in ~/.resq/ai.toml."
+        );
+    }
+
+    let model = match configured_model {
+        Some((model, Some(other))) if other != provider => {
+            eprintln!(
+                "Note: ignoring the model {model:?}, which is set for {other:?}. \
+                 {provider:?} uses its default."
+            );
+            provider.default_model().to_string()
+        }
+        Some((model, _)) => model,
+        None => provider.default_model().to_string(),
+    };
 
     if let Some(ref url_str) = base_url {
         let parsed = reqwest::Url::parse(url_str)
@@ -156,6 +227,7 @@ pub fn load_config() -> Result<AiConfig> {
         provider,
         model,
         api_key,
+        key_provider: provider,
         base_url,
         max_tokens,
         timeout_secs,
@@ -221,6 +293,7 @@ mod tests {
             provider: Provider::Anthropic,
             model: "test".to_string(),
             api_key: "test-placeholder-value".to_string(),
+            key_provider: Provider::Anthropic,
             base_url: None,
             max_tokens: 1024,
             timeout_secs: 30,
@@ -297,6 +370,210 @@ mod tests {
                 None => env::remove_var(k),
             }
         }
+    }
+
+    /// A key for every provider, plus `extra`.
+    fn env_with(extra: &'static [(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        const KEYS: [(&str, &str); 3] = [
+            ("ANTHROPIC_API_KEY", "placeholder-anthropic"),
+            ("OPENAI_API_KEY", "placeholder-openai"),
+            ("GEMINI_API_KEY", "placeholder-gemini"),
+        ];
+        move |name| {
+            KEYS.iter()
+                .chain(extra)
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_string())
+        }
+    }
+
+    #[test]
+    fn a_requested_provider_uses_its_own_key_and_model() {
+        let home = || FileConfig {
+            provider: Some(Provider::Anthropic),
+            model: Some("home-model".to_string()),
+            ..FileConfig::default()
+        };
+        let env = env_with(&[("RESQ_AI_MODEL", "env-model")]);
+        for (requested, key) in [
+            (Provider::OpenAi, "placeholder-openai"),
+            (Provider::Gemini, "placeholder-gemini"),
+        ] {
+            let cfg = resolve_config(Some(requested), FileConfig::default(), home(), &env).unwrap();
+            assert_eq!(cfg.provider, requested);
+            assert_eq!(cfg.api_key(), key);
+            assert_eq!(cfg.model, requested.default_model());
+            assert_eq!(cfg.base_url, None);
+            cfg.ensure_key_matches().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_model_set_without_a_provider_is_kept() {
+        let cfg = resolve_config(
+            Some(Provider::OpenAi),
+            FileConfig::default(),
+            FileConfig::default(),
+            env_with(&[("RESQ_AI_MODEL", "env-model")]),
+        )
+        .unwrap();
+        assert_eq!(cfg.model, "env-model");
+    }
+
+    #[test]
+    fn a_model_belongs_to_the_provider_next_to_it() {
+        use Provider::{Anthropic, OpenAi};
+        let (a, o) = (Some(Anthropic), Some(OpenAi));
+        // `--provider`, the provider in the environment, then the provider and
+        // model in the project file and in the home file.
+        let cases = [
+            ((o, a), (None, None), (o, Some("home")), Some("home")),
+            ((o, o), (None, None), (a, Some("home")), None),
+            ((None, o), (None, None), (a, Some("home")), None),
+            ((None, o), (None, None), (None, Some("home")), Some("home")),
+            ((None, None), (o, None), (a, Some("home")), None),
+            ((o, None), (o, Some("project")), (a, None), Some("project")),
+            ((o, None), (a, Some("project")), (o, None), None),
+        ];
+        for case in cases {
+            let ((requested, in_env), project, home, expected) = case;
+            let keys = env_with(&[]);
+            let file = |(provider, model): (Option<Provider>, Option<&str>)| FileConfig {
+                provider,
+                model: model.map(String::from),
+                ..FileConfig::default()
+            };
+            let cfg = resolve_config(requested, file(project), file(home), |name| match name {
+                "RESQ_AI_PROVIDER" => in_env.map(|p| format!("{p:?}")),
+                _ => keys(name),
+            })
+            .unwrap();
+            let expected = expected.unwrap_or_else(|| cfg.provider.default_model());
+            assert_eq!(cfg.model, expected, "{case:?}");
+        }
+    }
+
+    #[test]
+    fn a_base_url_only_gets_the_key_of_the_provider_it_was_set_for() {
+        use Provider::{Anthropic, OpenAi};
+        const ENV_URL: &str = "https://env.example.com";
+        const HOME_URL: &str = "https://home.example.com";
+        let (a, o) = (Some(Anthropic), Some(OpenAi));
+        let (env, home) = (Some(ENV_URL), Some(HOME_URL));
+        let refused = None;
+        // `--provider`, then the provider in the environment, the project file and
+        // the home file, then the address in the environment and the home file.
+        let cases = [
+            (
+                (None, None, None, None),
+                (env, None),
+                Some((Anthropic, ENV_URL)),
+            ),
+            (
+                (None, None, None, a),
+                (None, home),
+                Some((Anthropic, HOME_URL)),
+            ),
+            ((o, None, None, None), (env, None), refused),
+            ((o, None, None, a), (None, home), refused),
+            ((o, o, None, None), (env, None), Some((OpenAi, ENV_URL))),
+            ((None, o, None, a), (None, home), refused),
+            (
+                (None, o, None, None),
+                (None, home),
+                Some((OpenAi, HOME_URL)),
+            ),
+            ((None, o, None, a), (env, home), Some((OpenAi, ENV_URL))),
+            // A project file can choose the provider, but not whose address it is.
+            ((None, None, o, None), (env, None), refused),
+            ((None, None, o, a), (None, home), refused),
+            ((None, None, o, o), (None, home), Some((OpenAi, HOME_URL))),
+            ((a, None, o, None), (env, None), Some((Anthropic, ENV_URL))),
+        ];
+        for case in cases {
+            let ((requested, in_env, in_project, in_home), (env_url, home_url), expected) = case;
+            let keys = env_with(&[]);
+            let result = resolve_config(
+                requested,
+                FileConfig {
+                    provider: in_project,
+                    ..FileConfig::default()
+                },
+                FileConfig {
+                    provider: in_home,
+                    base_url: home_url.map(String::from),
+                    ..FileConfig::default()
+                },
+                |name| match name {
+                    "RESQ_AI_PROVIDER" => in_env.map(|p| format!("{p:?}")),
+                    "RESQ_AI_BASE_URL" => env_url.map(String::from),
+                    _ => keys(name),
+                },
+            );
+            match (result, expected) {
+                (Ok(cfg), Some((provider, url))) => {
+                    assert_eq!(cfg.provider, provider, "{case:?}");
+                    assert_eq!(cfg.base_url.as_deref(), Some(url), "{case:?}");
+                    cfg.ensure_key_matches().unwrap();
+                }
+                (Err(err), None) => {
+                    assert!(err.to_string().contains("RESQ_AI_BASE_URL"), "{err}");
+                }
+                (result, _) => panic!("{case:?} gave {result:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn requesting_the_configured_provider_keeps_its_settings() {
+        for requested in [None, Some(Provider::OpenAi)] {
+            let cfg = resolve_config(
+                requested,
+                FileConfig {
+                    provider: Some(Provider::OpenAi),
+                    model: Some("project-model".to_string()),
+                    ..FileConfig::default()
+                },
+                FileConfig {
+                    provider: Some(Provider::OpenAi),
+                    base_url: Some("https://home.example.com".to_string()),
+                    ..FileConfig::default()
+                },
+                env_with(&[]),
+            )
+            .unwrap();
+            assert_eq!(cfg.api_key(), "placeholder-openai");
+            assert_eq!(cfg.model, "project-model");
+            assert_eq!(cfg.base_url.as_deref(), Some("https://home.example.com"));
+        }
+    }
+
+    #[test]
+    fn a_requested_provider_without_a_key_is_an_error() {
+        let only_anthropic =
+            |name: &str| (name == "ANTHROPIC_API_KEY").then(|| "placeholder-anthropic".to_string());
+        let err = resolve_config(
+            Some(Provider::OpenAi),
+            FileConfig::default(),
+            FileConfig::default(),
+            only_anthropic,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("OPENAI_API_KEY"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_key_is_not_sent_to_a_provider_changed_after_loading() {
+        let mut cfg = resolve_config(
+            None,
+            FileConfig::default(),
+            FileConfig::default(),
+            env_with(&[("RESQ_AI_BASE_URL", "https://127.0.0.1:9")]),
+        )
+        .unwrap();
+        cfg.provider = Provider::OpenAi;
+        let err = crate::complete(&cfg, "system", "user").await.unwrap_err();
+        assert!(err.to_string().contains("API key is for"), "{err:#}");
     }
 
     #[test]

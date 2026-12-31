@@ -1,4 +1,4 @@
-# Copyright 2026 ResQ
+# Copyright 2026 ResQ Systems, Inc.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -14,10 +14,10 @@
 
 [package]
 name = "resq-clean"
-version.workspace = true
+version = "0.2.1"
 edition.workspace = true
 license.workspace = true
-description = ".gitignore-aware workspace cleaner for ResQ development"
+description = ".gitignore-aware workspace cleaner for the terminal"
 repository.workspace = true
 keywords = ["cleanup", "workspace", "gitignore", "resq", "development"]
 categories = ["command-line-interface", "command-line-utilities"]
@@ -27,7 +27,6 @@ name = "resq-clean"
 path = "src/main.rs"
 
 [dependencies]
-ignore = { workspace = true }
 walkdir = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }

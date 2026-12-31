@@ -1,6 +1,5 @@
 /*
- * Copyright 2026 ResQ
- * SPDX-License-Identifier: Apache-2.0
+ * Copyright 2026 ResQ Systems, Inc.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,7 +17,7 @@
 //! `ResQ` Flame-Explorer TUI v2.0
 //!
 //! Robust interactive CPU profiling and flame graph generation tool.
-//! Optimized for visual clarity and interaction (service selection, duration tuning, themes).
+//! The TUI selects a target; `resq-flame node` takes the URL and duration as options.
 
 #![deny(missing_docs)]
 
@@ -59,9 +58,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Fetch a CPU profile from the coordination-hce server
-    Hce {
-        /// HCE server URL
+    /// Fetch a CPU profile from a Node.js or Bun service
+    Node {
+        /// Service URL
         #[arg(short, long, default_value = "http://localhost:5000")]
         url: String,
         /// Profile duration in milliseconds
@@ -94,24 +93,24 @@ impl App {
         Self {
             services: vec![
                 ProfilingTarget {
-                    name: "Coordination HCE".into(),
-                    cmd_type: "hce".into(),
-                    description: "Node.js/Bun service via HTTP metrics".into(),
+                    name: "Node.js/Bun service".into(),
+                    cmd_type: "node".into(),
+                    description: "V8 CPU profile over HTTP".into(),
                 },
                 ProfilingTarget {
-                    name: "Infrastructure API".into(),
-                    cmd_type: "api".into(),
-                    description: "Rust backend via pprof".into(),
+                    name: "Rust service".into(),
+                    cmd_type: "rust".into(),
+                    description: "pprof (not available yet)".into(),
                 },
                 ProfilingTarget {
-                    name: "Intelligence PDIE".into(),
+                    name: "Python service".into(),
                     cmd_type: "python".into(),
-                    description: "Python AI engine via py-spy".into(),
+                    description: "py-spy (not available yet)".into(),
                 },
                 ProfilingTarget {
                     name: "Linux Perf".into(),
                     cmd_type: "perf".into(),
-                    description: "System-wide profiling via perf record".into(),
+                    description: "System-wide perf record (not available yet)".into(),
                 },
             ],
             list_state,
@@ -164,8 +163,8 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     // Subcommand mode: scripted, non-interactive profiling.
-    if let Some(Commands::Hce { url, duration }) = &cli.command {
-        return run_hce_profile(url, *duration, &cli.output, cli.open).await;
+    if let Some(Commands::Node { url, duration }) = &cli.command {
+        return run_node_profile(url, *duration, &cli.output, cli.open).await;
     }
 
     // Interactive TUI mode: pick a target, then dispatch.
@@ -177,16 +176,16 @@ async fn main() -> anyhow::Result<()> {
     if let Some(idx) = app.selected_target {
         let target = &app.services[idx];
         match target.cmd_type.as_str() {
-            // HCE is the implemented engine. The TUI has no URL/duration inputs
-            // yet, so it uses the same defaults as `resq-flame hce`.
-            "hce" => {
-                run_hce_profile("http://localhost:5000", 5000, &cli.output, cli.open).await?;
+            // The implemented engine. The TUI has no URL/duration inputs yet, so
+            // it uses the same defaults as `resq-flame node`.
+            "node" => {
+                run_node_profile("http://localhost:5000", 5000, &cli.output, cli.open).await?;
             }
-            // api (pprof) / python (py-spy) / perf (perf record) are not wired up
+            // rust (pprof) / python (py-spy) / perf (perf record) are not wired up
             // yet. Bail loudly rather than exiting 0 with no flame graph.
             other => anyhow::bail!(
                 "profiling for {} (engine: {}) is not yet implemented — no flame graph was \
-                 written to {}. Only the `hce` engine is available today.",
+                 written to {}. Only the `node` engine is available today.",
                 target.name,
                 other,
                 cli.output.display()
@@ -197,19 +196,19 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Fetch a V8 CPU profile from the coordination-hce server, fold it into
+/// Fetch a V8 CPU profile from a Node.js or Bun service, fold it into
 /// stack-collapse format, and render an interactive SVG flame graph.
 ///
-/// HCE samples for `duration_ms` before responding, so the window is only
+/// The service samples for `duration_ms` before responding, so the window is only
 /// meaningful while the service is under load — generate traffic first.
-async fn run_hce_profile(
+async fn run_node_profile(
     url: &str,
     duration_ms: u64,
     output: &Path,
     open_after: bool,
 ) -> anyhow::Result<()> {
     let endpoint = format!("{}/admin/cpu-profile", url.trim_end_matches('/'));
-    println!("🔥 Profiling HCE at {endpoint} for {duration_ms}ms (drive load now)…");
+    println!("🔥 Profiling {endpoint} for {duration_ms}ms (send it traffic now)…");
 
     // The server blocks for ~duration_ms while sampling, so the client timeout
     // must comfortably exceed the profiling window plus transfer time.
@@ -222,47 +221,40 @@ async fn run_hce_profile(
         .post(&endpoint)
         .json(&serde_json::json!({ "durationMs": duration_ms, "intervalUs": 100 }));
 
-    // HCE's authGuard accepts either a Bearer JWT or an `x-api-key`; admin routes
-    // do not enforce a role. Prefer a token, fall back to an API key.
+    // Prefer a Bearer token; fall back to an API key.
     match (std::env::var("RESQ_TOKEN"), std::env::var("RESQ_API_KEY")) {
         (Ok(token), _) if !token.is_empty() => req = req.bearer_auth(token),
         (_, Ok(key)) if !key.is_empty() => req = req.header("x-api-key", key),
         _ => anyhow::bail!(
-            "no HCE credentials — set RESQ_TOKEN (a Bearer JWT) or RESQ_API_KEY (an x-api-key)"
+            "no credentials — set RESQ_TOKEN (a Bearer JWT) or RESQ_API_KEY (an x-api-key)"
         ),
     }
 
     let resp = req
         .send()
         .await
-        .context("request to HCE /admin/cpu-profile failed")?;
+        .context("request to /admin/cpu-profile failed")?;
     let status = resp.status();
     let body = resp
         .text()
         .await
-        .context("failed to read HCE response body")?;
+        .context("failed to read the response body")?;
     if !status.is_success() {
-        anyhow::bail!("HCE returned {status}: {}", body.trim());
+        anyhow::bail!("the service returned {status}: {}", body.trim());
     }
 
     let profile: CpuProfile =
-        serde_json::from_str(&body).context("failed to parse .cpuprofile JSON from HCE")?;
+        serde_json::from_str(&body).context("failed to parse the .cpuprofile JSON")?;
     let folded = cpuprofile_to_folded(&profile);
     if folded.trim().is_empty() {
         anyhow::bail!(
-            "profile contained no samples — HCE was idle during the {duration_ms}ms window; \
-             drive traffic (e.g. the perf suite) while profiling and retry"
+            "profile contained no samples — the service was idle during the {duration_ms}ms window; \
+             send it traffic while profiling and retry"
         );
     }
 
-    generate_svg(
-        &folded,
-        output,
-        Some("ResQ HCE — CPU Flame Graph"),
-        false,
-        0.1,
-    )
-    .map_err(|e| anyhow::anyhow!("flame graph generation failed: {e}"))?;
+    generate_svg(&folded, output, Some("CPU Flame Graph"), false, 0.1)
+        .map_err(|e| anyhow::anyhow!("flame graph generation failed: {e}"))?;
     println!("✅ Flame graph written to {}", output.display());
 
     if open_after {

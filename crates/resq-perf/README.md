@@ -1,5 +1,5 @@
 <!--
-  Copyright 2026 ResQ
+  Copyright 2026 ResQ Systems, Inc.
 
   Licensed under the Apache License, Version 2.0 (the "License");
   you may not use this file except in compliance with the License.
@@ -19,7 +19,7 @@
 [![Crates.io](https://img.shields.io/crates/v/resq-perf.svg)](https://crates.io/crates/resq-perf)
 [![License](https://img.shields.io/crates/l/resq-perf.svg)](LICENSE)
 
-Real-time performance monitoring dashboard for ResQ services. Polls a service's `/status` endpoint and displays live memory usage, response latency, and heap object breakdowns in a three-column Ratatui TUI with sparkline history charts.
+Real-time performance monitoring dashboard from ResQ Systems. Polls a service's `/status` endpoint and displays live memory usage, response latency, and heap object breakdowns in a three-column Ratatui TUI with sparkline history charts.
 
 ## Architecture
 
@@ -80,7 +80,7 @@ target/release/resq-perf
 ## Usage Examples
 
 ```bash
-# Monitor default HCE service (localhost:3000)
+# Monitor the default address (localhost:3000)
 resq-perf
 
 # Target a specific service status URL
@@ -104,7 +104,7 @@ resq-perf --refresh-ms 100
 
 ### Status Endpoint Schema
 
-The tool expects JSON from the `/admin/status` endpoint matching this structure (compatible with `coordination-hce`):
+The tool expects JSON from the `/admin/status` endpoint matching this structure:
 
 ```json
 {
@@ -227,8 +227,6 @@ Response time in the header is color-coded:
 ## Related Tools
 
 - [`resq-flame`](../resq-flame/README.md) -- CPU flame graph profiler
-
-For comprehensive profiling workflows see [`docs/PROFILING_FLAMEGRAPH_GUIDE.md`](../../docs/PROFILING_FLAMEGRAPH_GUIDE.md).
 
 ## License
 

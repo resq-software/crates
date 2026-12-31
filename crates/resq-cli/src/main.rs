@@ -15,9 +15,7 @@
  * limitations under the License.
  */
 
-//! `ResQ` CLI - Main entry point.
-//!
-//! Provides a unified command-line interface for `ResQ` service management.
+//! Entry point for the `resq` developer command-line tool.
 
 #![deny(missing_docs)]
 
@@ -27,15 +25,15 @@ use std::io::IsTerminal;
 use tracing_subscriber::EnvFilter;
 
 const LONG_ABOUT: &str = "\
-ResQ developer CLI — audits, formatting, git hooks, and six TUI explorers.
+Developer command-line tool from ResQ Systems: audits, formatting, git hooks and three TUI explorers.
 
 Common commands:
-  resq scan audit      Run cargo/bun/uv audit across the workspace
+  resq scan audit      Run OSV Scanner, npm audit-ci and React Doctor
   resq scan secrets    Scan the repo for leaked secrets and credentials
   resq format          Format Rust / TS / Python / C++ / C# in one pass
   resq pre-commit      Run the full pre-commit gate (copyright, secrets, audit, format)
   resq hooks           Inspect and maintain installed git hooks
-  resq tui <screen>    Launch a TUI explorer (explore, logs, health, deploy, clean, asm)
+  resq tui <screen>    Launch a TUI explorer (explore, clean, asm)
 
 The old flat forms (`resq audit`, `resq explore`, …) still work as hidden aliases
 for one release cycle. Run `resq <command> --help` for per-command options, or
@@ -74,7 +72,7 @@ enum Commands {
     // ── Grouped commands (new, visible) ──────────────────────────────────────
     /// Scan the workspace (audit | secrets | copyright)
     Scan(ScanArgs),
-    /// Launch a TUI explorer (explore | logs | health | deploy | clean | asm)
+    /// Launch a TUI explorer (explore | clean | asm)
     Tui(TuiArgs),
 
     // ── Kept-flat commands ───────────────────────────────────────────────────
@@ -86,7 +84,7 @@ enum Commands {
     PreCommit(commands::pre_commit::PreCommitArgs),
     /// Manage versions and changesets across the monorepo
     Version(commands::version::VersionArgs),
-    /// Manage documentation export and publication
+    /// Export API specs with your own commands and upload them to GitHub
     Docs(commands::docs::DocsArgs),
     /// Inspect and maintain installed git hooks (doctor, update, status)
     Hooks(commands::hooks::HooksArgs),
@@ -125,7 +123,7 @@ struct ScanArgs {
 
 #[derive(Subcommand, Debug)]
 enum ScanKind {
-    /// Run audit in workspaces (cargo audit / bun audit / uv pip-audit)
+    /// Run OSV Scanner, npm audit-ci and React Doctor
     Audit(commands::audit::AuditArgs),
     /// Scan for secrets and credentials
     Secrets(commands::secrets::SecretsArgs),
@@ -144,7 +142,7 @@ struct TuiArgs {
 enum TuiScreen {
     /// Perf-Explorer — live performance metrics
     Explore(commands::explore::ExploreArgs),
-    /// Cleanup-Explorer — stale branches, artifacts, state
+    /// Cleanup-Explorer — build artifacts and other gitignored files
     Clean(commands::explore::CleanArgs),
     /// Asm-Explorer — machine-code analysis of build artifacts
     Asm(commands::explore::AsmArgs),

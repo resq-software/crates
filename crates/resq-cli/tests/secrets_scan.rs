@@ -33,7 +33,7 @@ fn git(dir: &Path, args: &[&str]) {
     }
     let status = cmd
         .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
-        .args(["-c", "core.hooksPath=/dev/null"])
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "merge.ff=true"])
         .args([
             "-c",
             "user.name=test",
@@ -228,6 +228,119 @@ fn since_a_tag_scans_the_commits_after_it() {
         failed(&scan(root, &["--history", "--since", "v1.0.0"])),
         "a leak after the tag was missed"
     );
+}
+
+/// Two branches that merge without a conflict, stopped before the merge commit.
+fn repo_mid_merge() -> tempfile::TempDir {
+    let dir = repo();
+    let root = dir.path();
+    git(root, &["checkout", "-q", "-b", "trunk"]);
+    commit_file(root, "a.txt", "a\n", "base");
+    git(root, &["checkout", "-q", "-b", "side"]);
+    commit_file(root, "side.txt", "side\n", "side");
+    git(root, &["checkout", "-q", "trunk"]);
+    commit_file(root, "trunk.txt", "trunk\n", "trunk");
+    git(root, &["merge", "-q", "--no-commit", "side"]);
+    dir
+}
+
+/// `git log -p` prints no diff for a merge, so what a conflict resolution
+/// added was never looked at.
+#[test]
+fn a_secret_added_only_in_a_merge_commit_is_found() {
+    let dir = repo_mid_merge();
+    let root = dir.path();
+    let leak = format!("# one\n# two\nTOKEN={}\n", fake_token());
+    commit_file(root, "conf.txt", &leak, "merge");
+    commit_file(root, "conf.txt", "TOKEN=\n", "remove");
+
+    let out = scan(root, &["--history"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(failed(&out), "the merge was not scanned: {text}");
+    assert!(text.contains("conf.txt L3"), "{text}");
+}
+
+/// The merge brings the line in, but the branch commit already reports it.
+#[test]
+fn a_secret_from_a_merged_branch_is_reported_once() {
+    let dir = repo();
+    let root = dir.path();
+    git(root, &["checkout", "-q", "-b", "trunk"]);
+    commit_file(root, "a.txt", "a\n", "base");
+    git(root, &["checkout", "-q", "-b", "side"]);
+    commit_file(
+        root,
+        "conf.txt",
+        &format!("TOKEN={}\n", fake_token()),
+        "leak",
+    );
+    git(root, &["checkout", "-q", "trunk"]);
+    commit_file(root, "b.txt", "b\n", "trunk");
+    git(root, &["merge", "-q", "--no-edit", "side"]);
+    commit_file(root, "conf.txt", "TOKEN=\n", "remove");
+
+    let out = scan(root, &["--history"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(failed(&out), "{text}");
+    assert_eq!(text.matches("conf.txt L1").count(), 1, "{text}");
+}
+
+/// git stores a stash as a merge commit.
+#[test]
+fn a_secret_in_a_stash_is_found() {
+    let dir = repo();
+    let root = dir.path();
+    commit_file(root, "conf.txt", "TOKEN=\n", "seed");
+    std::fs::write(root.join("conf.txt"), format!("TOKEN={}\n", fake_token())).unwrap();
+    git(root, &["stash", "-q"]);
+
+    let assert_found = |which: &str| {
+        for args in [&["--history"][..], &["--history", "--since", "1 day ago"]] {
+            let out = scan(root, args);
+            assert!(
+                failed(&out),
+                "{which} was not scanned with {args:?}: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+        }
+    };
+    assert_found("the only stash");
+
+    // `--all` reaches the newest stash alone; the older ones are in its reflog.
+    std::fs::write(root.join("conf.txt"), "harmless\n").unwrap();
+    git(root, &["stash", "-q"]);
+    assert_found("an older stash");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_secret_in_a_file_that_replaced_a_link_is_found() {
+    let leak = format!("TOKEN={}\n", fake_token());
+    for in_merge in [false, true] {
+        let dir = repo_mid_merge();
+        let root = dir.path();
+        git(root, &["commit", "-q", "-m", "merge"]);
+        std::os::unix::fs::symlink("a.txt", root.join("link")).unwrap();
+        git(root, &["add", "--", "link"]);
+        git(root, &["commit", "-q", "-m", "link"]);
+        if in_merge {
+            git(root, &["checkout", "-q", "-b", "other"]);
+            commit_file(root, "other.txt", "other\n", "other");
+            git(root, &["checkout", "-q", "trunk"]);
+            commit_file(root, "more.txt", "more\n", "more");
+            git(root, &["merge", "-q", "--no-commit", "other"]);
+        }
+        std::fs::remove_file(root.join("link")).unwrap();
+        commit_file(root, "link", &leak, "replace the link");
+        commit_file(root, "link", "TOKEN=\n", "remove");
+
+        let out = scan(root, &["--history"]);
+        assert!(
+            failed(&out),
+            "in_merge={in_merge}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
 }
 
 #[test]

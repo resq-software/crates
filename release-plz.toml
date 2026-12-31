@@ -1,4 +1,4 @@
-# Copyright 2026 ResQ
+# Copyright 2026 ResQ Systems, Inc.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -17,6 +17,25 @@
 changelog_config = "cliff.toml"
 # Create GitHub releases alongside crates.io publishes
 git_release_enable = true
+# Release a package only if a commit that changed it is a feature, a fix, a
+# performance improvement, a revert, or a breaking change of any type (`!` or a
+# `BREAKING CHANGE:` footer). Without this, every commit that touches a packaged
+# file counts, including changelog and README edits, and so does every
+# Cargo.lock update.
+#
+# Other changes stay in the package and ship with its next release. They are
+# listed in its changelog, except when that release happens only because a
+# workspace package it depends on was released. Add them by hand in that case.
+#
+# Something new that another package in this workspace uses must land as a
+# feature or a fix. Otherwise the other package can be released without it.
+#
+# To ship a dependency update on its own, such as a security fix, use a
+# `fix(deps):` commit that also changes a file in each package that needs it,
+# for example the version requirement in that package's own Cargo.toml. A commit
+# that changes only the root Cargo.toml or Cargo.lock does not start a release,
+# whatever its type.
+release_commits = '^(feat|fix|perf|revert)(\([^)]*\))?:|^[a-z]+(\([^)]*\))?!:|^Revert "|(?m:^BREAKING[ -]CHANGE:)'
 
 # resq-dsa has independent versioning
 [[package]]

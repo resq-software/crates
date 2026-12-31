@@ -1,7 +1,7 @@
 # resq-cli — Agent Guide
 
 ## Mission
-Developer CLI for the ResQ platform. Provides a unified command-line interface for blockchain auditing, copyright management, secret scanning, dependency analysis, and launching service explorers.
+Developer command-line tool from ResQ Systems. Handles license headers, secret scanning, dependency audits, code formatting and git hooks, and launches terminal tools for performance, cleanup and binary analysis.
 
 ## Stack
 - Runtime: Rust

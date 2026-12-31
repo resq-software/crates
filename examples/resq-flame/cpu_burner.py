@@ -17,8 +17,7 @@ Usage:
     #   pip install py-spy
     #   sudo py-spy record -o flamegraph.svg --pid $(pgrep -f cpu_burner)
     #
-    # Or use resq-flame's TUI to select "Intelligence PDIE" target
-    # (after configuring the PID).
+    # resq-flame's "Python service" target is not available yet.
 
 The script runs until interrupted (Ctrl+C) and prints throughput stats.
 """
@@ -100,10 +99,14 @@ def main():
             if iteration % 5 == 0:
                 elapsed = time.time() - start
                 rate = iteration / elapsed
-                print(f"  Iteration {iteration:>4} | {iter_time:.2f}s/iter | {rate:.1f} iter/s total")
+                print(
+                    f"  Iteration {iteration:>4} | {iter_time:.2f}s/iter | {rate:.1f} iter/s total"
+                )
     except KeyboardInterrupt:
         elapsed = time.time() - start
-        print(f"\nCompleted {iteration} iterations in {elapsed:.1f}s ({iteration/elapsed:.1f} iter/s)")
+        print(
+            f"\nCompleted {iteration} iterations in {elapsed:.1f}s ({iteration / elapsed:.1f} iter/s)"
+        )
 
 
 if __name__ == "__main__":

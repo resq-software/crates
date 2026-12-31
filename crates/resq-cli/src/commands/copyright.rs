@@ -436,7 +436,7 @@ fn detect_header_author(content: &str) -> Option<String> {
     // A trailing period is sentence punctuation unless it abbreviates a legal
     // suffix. `ResQ. All Rights Reserved.` means the holder is `ResQ`, so
     // keeping the period filed it separately from plain `ResQ` and split one
-    // holder into two across an entire census. `Inc.` and `Corp.` keep theirs.
+    // holder into two. `Inc.` and `Corp.` keep theirs.
     let cleaned = cleaned.strip_suffix('.').map_or(cleaned, |stem| {
         let last = stem.rsplit([' ', ',']).next().unwrap_or("");
         if LEGAL_SUFFIXES.iter().any(|s| last.eq_ignore_ascii_case(s)) {
@@ -709,8 +709,7 @@ fn collect_files_from_walk(root: &Path) -> Vec<PathBuf> {
 /// `ResQ Systems, Inc.`, which it reads as an author mismatch on a canonical hook,
 /// so it strips the header and writes its own — and the file no longer matches the
 /// pinned digest. Re-installing restores canonical, the next commit rewrites it
-/// again, and the two fight forever. Measured across the org: six repositories
-/// carried hooks, and not one still matched canonical.
+/// again, and the two fight forever.
 ///
 /// Skipped even when named explicitly, since the `pre-commit` step passes its
 /// staged set and would otherwise rewrite a hook the moment anyone commits one.
@@ -732,8 +731,8 @@ const GENERATED_MARKER_SCAN_LINES: usize = 10;
 /// 1. Corruption. `prepend_header` knows how to step over a shebang and nothing
 ///    else, so in a file whose first line is a required directive of some other
 ///    kind the header goes *above* it. Compiled agentic-workflow lock files must
-///    open with `# gh-aw-metadata: {...}`; in four repositories here that line
-///    ended up on line 15, behind a fourteen-line licence header.
+///    open with `# gh-aw-metadata: {...}`, and a header above that line
+///    moves it from the place where it is read.
 /// 2. Churn. Even placed correctly, the header is dropped the next time the file
 ///    is produced, so every recompile shows as a spurious diff.
 ///
@@ -1260,9 +1259,7 @@ mod tests {
     ///
     /// `ResQ. All Rights Reserved.` means the holder is `ResQ`. Keeping the
     /// period filed it separately from plain `ResQ`, which split one holder into
-    /// two across a whole-org census — 825 files in one repo looked like a
-    /// different copyright holder when they were correctly stamped and only
-    /// badly read.
+    /// two, so correctly stamped files looked like they had a different holder.
     #[test]
     fn a_sentence_period_is_dropped_but_a_legal_suffix_keeps_its_own() {
         assert_eq!(
