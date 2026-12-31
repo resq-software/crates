@@ -212,8 +212,15 @@ PROJECT_ROOT="$(git rev-parse --show-toplevel)"
 RESQ_BIN=""
 if command -v resq >/dev/null 2>&1; then
     RESQ_BIN="resq"
-elif [ -x "$HOME/.cargo/bin/resq" ]; then
-    RESQ_BIN="$HOME/.cargo/bin/resq"
+elif [ -n "${HOME:-}" ] && [ -x "${HOME}/.cargo/bin/resq" ]; then
+    # HOME is tested for emptiness before it is expanded. This hook runs under
+    # `set -u` (line 14) and this branch is reached precisely when resq is NOT
+    # on PATH, so a bare $HOME aborted the hook with "HOME: unbound variable"
+    # exactly when the refusal message below was the thing the user needed.
+    # Still fail-closed either way, but the diagnostic was being destroyed.
+    # Not "${HOME:-}" on its own: that expands to /.cargo/bin/resq and probes a
+    # path belonging to nobody, which would look like a check and be none.
+    RESQ_BIN="${HOME}/.cargo/bin/resq"
 elif [ -x "$PROJECT_ROOT/target/release/resq" ]; then
     RESQ_BIN="$PROJECT_ROOT/target/release/resq"
 elif [ -x "$PROJECT_ROOT/target/debug/resq" ]; then
