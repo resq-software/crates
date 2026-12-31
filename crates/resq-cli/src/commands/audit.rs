@@ -66,8 +66,8 @@ pub struct AuditArgs {
     #[arg(long)]
     pub skip_react: bool,
 
-    /// Path to the React/Next.js project for react-doctor
-    /// (default: <root>/services/web-dashboard)
+    /// Path to the React/Next.js project for react-doctor.
+    /// Required unless --skip-react is given.
     #[arg(long)]
     pub react_target: Option<PathBuf>,
 
@@ -362,20 +362,93 @@ fn react_doctor_cmd(args: &AuditArgs, target: &Path) -> Command {
     cmd
 }
 
-/// Runs `npx react-doctor@latest` against the Next.js web dashboard.
+/// Looks for a Next.js project under `root`, at most two directories deep, so a
+/// missing `--react-target` can name a real candidate instead of guessing one.
+/// The depth is capped and `node_modules`, `target` and dot-directories are
+/// skipped, because this runs on every audit in a repository of any size.
+fn suggest_react_targets(root: &Path) -> Vec<PathBuf> {
+    fn is_next_project(dir: &Path) -> bool {
+        [
+            "next.config.js",
+            "next.config.mjs",
+            "next.config.ts",
+            "next.config.cjs",
+        ]
+        .iter()
+        .any(|f| dir.join(f).exists())
+    }
+
+    let mut found = Vec::new();
+    if is_next_project(root) {
+        found.push(root.to_path_buf());
+    }
+
+    let mut level = vec![root.to_path_buf()];
+    for _ in 0..2 {
+        let mut deeper = Vec::new();
+        for dir in &level {
+            let Ok(entries) = fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with('.') || name == "node_modules" || name == "target" {
+                    continue;
+                }
+                if is_next_project(&path) {
+                    found.push(path.clone());
+                }
+                deeper.push(path);
+            }
+        }
+        level = deeper;
+    }
+
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// Runs `npx react-doctor@latest` against the Next.js project.
 /// Streams full diagnostic output to the terminal, then does a second
 /// lightweight `--score` pass to enforce the numeric health threshold.
 fn run_react_doctor(root: &Path, args: &AuditArgs, failures: &mut Vec<String>) {
-    header("React Doctor (web-dashboard)");
+    header("React Doctor");
 
-    let target = args
-        .react_target
-        .clone()
-        .unwrap_or_else(|| root.join("services/web-dashboard"));
+    // No default. This used to fall back to one hard-coded project path, which
+    // meant every other layout silently got "target not found -- skipping": an
+    // audit that reported success while running no React check at all. Being
+    // told which path to pass is strictly better than a default that is wrong
+    // everywhere but one tree.
+    let Some(target) = args.react_target.clone() else {
+        println!("  ❌ --react-target is required (or pass --skip-react).");
+        let found = suggest_react_targets(root);
+        if found.is_empty() {
+            println!("      No Next.js project found under {}.", root.display());
+            println!("      Point it at one:  resq audit --react-target <path/to/project>");
+        } else {
+            println!("      Found a Next.js project -- try:");
+            for candidate in found.iter().take(3) {
+                println!("        resq audit --react-target {}", candidate.display());
+            }
+        }
+        failures.push("react-doctor: no --react-target given".to_string());
+        return;
+    };
 
+    // Still an explicit failure rather than a skip: the caller named this path,
+    // so a path that is not there is a mistake worth reporting, not a silent pass.
     if !target.exists() {
-        println!("  ⚠️  Target not found: {} — skipping.", target.display());
-        println!("      Override with --react-target <path>");
+        println!("  ❌ Target not found: {}", target.display());
+        failures.push(format!(
+            "react-doctor: --react-target does not exist: {}",
+            target.display()
+        ));
         return;
     }
 
