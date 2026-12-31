@@ -179,7 +179,7 @@ Three-pass security and quality sweep covering all language ecosystems. Runs Goo
 | `--skip-osv` | `bool` | `false` | Skip the Google OSV Scanner pass |
 | `--osv-format <FORMAT>` | `String` | `table` | OSV Scanner output format (`table`, `json`, `sarif`, `gh-annotations`) |
 | `--skip-react` | `bool` | `false` | Skip the react-doctor pass |
-| `--react-target <DIR>` | `PathBuf` | `<root>/services/web-dashboard` | Path to the React/Next.js project for react-doctor |
+| `--react-target <DIR>` | `PathBuf` | _(required unless `--skip-react`)_ | Path to the React/Next.js project for react-doctor |
 | `--react-diff <BRANCH>` | `String` | none | Only scan React files changed vs this base branch |
 | `--react-min-score <N>` | `u8` | `75` | Minimum react-doctor health score to pass (0-100) |
 
