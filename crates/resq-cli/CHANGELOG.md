@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.2](https://github.com/resq-software/crates/releases/tag/resq-cli-v0.6.2) - 2026-12-31
+
+### Fixed
+
+- *(hooks)* Do not abort on an unset HOME when resq is missing ([#320](https://github.com/resq-software/crates/pull/320))
+- *(resq-cli)* Correct the --model default and replace yanked dependencies ([#327](https://github.com/resq-software/crates/pull/327))
+
+
 ## [0.6.1](https://github.com/resq-software/crates/releases/tag/resq-cli-v0.6.1) - 2026-12-25
 
 ### Fixed
