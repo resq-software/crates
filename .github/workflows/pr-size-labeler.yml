@@ -15,12 +15,20 @@
 name: PR Size Labeler
 
 on:
-  # zizmor: ignore[dangerous-triggers] — no checkout of PR code; action uses API only
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize]
 
 jobs:
   labeler:
+    # A fork PR gets a read-only token under `pull_request`, so it could
+    # not apply a label; skip it explicitly rather than fail on it.
+    # Dependabot's pull requests come from branches in THIS repository, so
+    # the same-repo test above passes -- but a `pull_request` run raised by
+    # Dependabot gets a read-only GITHUB_TOKEN whatever `permissions:` asks
+    # for, so the label call would 403. Skip it rather than fail it.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.actor != 'dependabot[bot]'
     permissions:
       contents: read
       pull-requests: write
